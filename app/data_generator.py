@@ -1,0 +1,341 @@
+import random
+import re
+import pycountry
+from datetime import datetime, timedelta
+from typing import Dict, Any
+from identity_tracker import tracker
+from data.street_names import get_street_names
+from data.postal_formats import get_postal_code
+from data.phone_formats import get_phone_format
+
+# Country lookup table - deterministic, NO AI
+COUNTRY_LOOKUP = {}
+for country in pycountry.countries:
+    if hasattr(country, 'alpha_2'):
+        COUNTRY_LOOKUP[country.alpha_2.upper()] = country.name
+
+def get_country_name(iso_code: str) -> str:
+    """Get country name from ISO code - deterministic lookup table, NO AI"""
+    iso_code = iso_code.upper()
+    country_name = COUNTRY_LOOKUP.get(iso_code)
+    assert country_name is not None, f"Invalid ISO code: {iso_code}"
+    return country_name
+
+def generate_gender() -> str:
+    return random.choice(["male", "female", "other"])
+
+def generate_birthday() -> str:
+    age = random.randint(18, 80)
+    days_ago = random.randint(0, 365)
+    birth_date = datetime.now() - timedelta(days=age * 365 + days_ago)
+    return birth_date.strftime("%Y-%m-%d")
+
+# Country calling codes mapped by ISO 3166-1 alpha-2 codes
+COUNTRY_CALLING_CODES = {
+    "US": "1", "CA": "1", "GB": "44", "DE": "49", "FR": "33", "IT": "39", "ES": "34",
+    "NL": "31", "PL": "48", "RU": "7", "TR": "90", "JP": "81", "KR": "82", "CN": "86",
+    "IN": "91", "AU": "61", "MX": "52", "BR": "55", "VN": "84", "TH": "66", "ID": "62",
+    "PH": "63", "MY": "60", "SG": "65", "NZ": "64", "ZA": "27", "EG": "20", "NG": "234",
+    "KE": "254", "AR": "54", "CL": "56", "CO": "57", "PE": "51", "VE": "58", "CH": "41",
+    "AT": "43", "BE": "32", "SE": "46", "NO": "47", "DK": "45", "FI": "358", "GR": "30",
+    "PT": "351", "IE": "353", "CZ": "420", "HU": "36", "RO": "40", "BG": "359", "HR": "385",
+    "SK": "421", "SI": "386", "LT": "370", "LV": "371", "EE": "372", "IS": "354", "LU": "352",
+    "MT": "356", "CY": "357", "IL": "972", "SA": "966", "AE": "971", "IQ": "964", "IR": "98",
+    "PK": "92", "BD": "880", "LK": "94", "MM": "95", "KH": "855", "LA": "856", "BN": "673",
+    "TW": "886", "HK": "852", "MO": "853", "MN": "976", "KZ": "7", "UZ": "998", "AF": "93", "AM": "374", "AZ": "994", "GE": "995",
+    "AL": "355", "AW": "297", "UA": "380", "BY": "375", "MD": "373", "BA": "387", "ME": "382", "MK": "389", "RS": "381", "XK": "383",
+    "NP": "977", "BT": "975", "MV": "960", "YE": "967", "OM": "968", "QA": "974", "BH": "973",
+    "KW": "965", "JO": "962", "LB": "961", "SY": "963", "PS": "970", "DZ": "213", "MA": "212",
+    "TN": "216", "LY": "218", "SD": "249", "ET": "251", "UG": "256", "TZ": "255", "RW": "250",
+    "BI": "257", "DJ": "253", "SO": "252", "ER": "291", "SS": "211", "CF": "236", "TD": "235",
+    "CM": "237", "GA": "241", "CG": "242", "CD": "243", "AO": "244", "ZM": "260", "ZW": "263",
+    "BW": "267", "NA": "264", "SZ": "268", "LS": "266", "MW": "265", "MZ": "258", "MG": "261",
+    "MU": "230", "SC": "248", "KM": "269", "CV": "238", "GW": "245", "GN": "224", "SL": "232",
+    "LR": "231", "CI": "225", "GH": "233", "TG": "228", "BJ": "229", "NE": "227", "BF": "226",
+    "ML": "223", "SN": "221", "GM": "220", "GN": "224", "MR": "222", "UY": "598", "PY": "595",
+    "BO": "591", "EC": "593", "GY": "592", "SR": "597", "GF": "594", "FK": "500", "GS": "500",
+    "FJ": "679", "PG": "675", "SB": "677", "VU": "678", "NC": "687", "PF": "689", "WS": "685",
+    "TO": "676", "TV": "688", "KI": "686", "NR": "674", "PW": "680", "FM": "691", "MH": "692",
+    "AS": "684", "GU": "671", "MP": "670", "VI": "1340", "PR": "1787", "DO": "1809", "HT": "509",
+    "JM": "1876", "BB": "1246", "AG": "1268", "DM": "1767", "GD": "1473", "LC": "1758", "VC": "1784",
+    "KN": "1869", "BS": "1242", "BZ": "501", "GT": "502", "SV": "503", "HN": "504", "NI": "505",
+    "CR": "506", "PA": "507", "CU": "53", "KY": "1345", "BM": "1441", "TC": "1649", "VG": "1284",
+    "AI": "1264", "MS": "1664", "GP": "590", "MQ": "596", "BL": "590", "MF": "590", "PM": "508",
+    "SH": "290", "AC": "247", "TA": "290", "EH": "212", "IO": "246", "CX": "61", "CC": "61",
+    "NF": "672", "AQ": "672", "TF": "262", "HM": "672", "PN": "870", "SJ": "47", "AX": "358",
+    "FO": "298", "GL": "299", "GI": "350", "AD": "376", "MC": "377", "SM": "378", "VA": "39",
+    "LI": "423", "JE": "44", "GG": "44", "IM": "44", "YU": "381", "CS": "381", "AN": "599",
+    "TL": "670", "EH": "212", "XK": "383", "SS": "211", "PS": "970"
+}
+
+def get_country_calling_code(iso_code: str) -> str:
+    """Get country calling code from ISO 3166-1 alpha-2 code"""
+    return COUNTRY_CALLING_CODES.get(iso_code.upper(), None)
+
+def generate_phone(iso_code: str) -> str:
+    """Generate phone number using country-specific format templates (no Faker)"""
+    iso_code = iso_code.upper()
+    calling_code = get_country_calling_code(iso_code)
+    
+    if not calling_code:
+        return f"+{random.randint(1, 999)} {random.randint(100000000, 999999999)}"
+    
+    # Use phone format from data file
+    phone = get_phone_format(iso_code, calling_code)
+    
+    # Validate VN phone format
+    if iso_code == "VN":
+        assert re.match(r'^\+84 [3-9]\d{1} \d{7}$', phone), f"Invalid VN phone format: {phone}"
+    
+    return phone
+
+def generate_street_address(iso_code: str) -> str:
+    """Generate street address using country-specific templates (no Faker)"""
+    iso_code = iso_code.upper()
+    numbers = random.randint(1, 9999)
+    
+    # Special format for Japan
+    if iso_code == "JP":
+        building = random.randint(1, 99)
+        block = random.randint(1, 99)
+        unit = random.randint(1, 99)
+        streets = get_street_names(iso_code)
+        street = random.choice(streets)
+        return f"{building}-{block}-{unit} {street}"
+    
+    # Use street names from data file
+    streets = get_street_names(iso_code)
+    street = random.choice(streets)
+    return f"{numbers} {street}"
+
+def generate_postal_code(iso_code: str) -> str:
+    """Generate postal code using country-specific format templates (no Faker)"""
+    iso_code = iso_code.upper()
+    return get_postal_code(iso_code)
+
+def calculate_iban_check_digits(iso_code: str, bban: str) -> str:
+    """
+    Calculate IBAN check digits using MOD-97 algorithm (ISO 13616)
+    
+    Algorithm:
+    1. Rearrange: Move first 4 chars (CCKK) to end → BBBB...BBBBCC00
+    2. Replace letters with numbers (A=10, B=11, ..., Z=35)
+    3. Calculate MOD 97
+    4. Check digits = 98 - (MOD 97 result)
+    
+    Args:
+        iso_code: 2-letter country code (e.g., "GB", "DE")
+        bban: Basic Bank Account Number (numeric string)
+    
+    Returns:
+        2-digit check digits string (e.g., "82")
+    """
+    # Step 1: Rearrange - move country code to end with "00" placeholder
+    rearranged = bban + iso_code + "00"
+    
+    # Step 2: Replace letters with numbers (A=10, B=11, ..., Z=35)
+    numeric_string = ""
+    for char in rearranged:
+        if char.isalpha():
+            # Convert letter to number: A=10, B=11, ..., Z=35
+            numeric_string += str(ord(char.upper()) - ord('A') + 10)
+        else:
+            numeric_string += char
+    
+    # Step 3: Calculate MOD 97
+    # Use big integer to handle large numbers
+    remainder = int(numeric_string) % 97
+    
+    # Step 4: Check digits = 98 - remainder (formatted as 2 digits with leading zero if needed)
+    check_digits = 98 - remainder
+    return f"{check_digits:02d}"
+
+def generate_iban(iso_code: str) -> str:
+    """
+    Generate a valid IBAN using MOD-97 algorithm
+    Format: CCKK BBBB BBBB BBBB BBBB BBBB
+    
+    Note: Real IBAN lengths vary by country (15-34 chars), but we use standard 24-char format
+    for simplicity. The check digits are calculated correctly using MOD-97.
+    """
+    iso_code = iso_code.upper()
+    
+    # Generate random BBAN (Basic Bank Account Number)
+    # Standard length: 20 digits (most countries use 18-30 chars total)
+    bban = "".join([str(random.randint(0, 9)) for _ in range(20)])
+    
+    # Calculate valid check digits using MOD-97
+    check_digits = calculate_iban_check_digits(iso_code, bban)
+    
+    # Construct IBAN: CCKKBBBBBBBBBBBBBBBBBBBB
+    iban = f"{iso_code}{check_digits}{bban}"
+    
+    # Format with spaces for readability (every 4 characters)
+    # Format: CCCC BBBB BBBB BBBB BBBB BBBB BBBB
+    formatted_parts = [iban[i:i+4] for i in range(0, len(iban), 4)]
+    formatted_iban = " ".join(formatted_parts)
+    
+    return formatted_iban
+
+def generate_email_from_name(full_name: str) -> str:
+    """Generate email from name - freeze identity per request (no reuse)"""
+    name_parts = full_name.lower().split()
+    domains = ["gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "example.com"]
+    
+    # Get unused domain (freeze identity - no reuse)
+    domain = tracker.get_unused_domain(domains)
+    
+    if len(name_parts) >= 2:
+        first = name_parts[0]
+        last = name_parts[-1]
+        number = random.randint(10, 99)
+        email = f"{first}.{last}{number}@{domain}"
+        
+        # Check if name already used, regenerate if needed
+        max_attempts = 10
+        attempt = 0
+        while tracker.is_name_used(full_name) and attempt < max_attempts:
+            number = random.randint(10, 99)
+            email = f"{first}.{last}{number}@{domain}"
+            attempt += 1
+        
+        tracker.add_name(full_name)
+        return email
+    else:
+        base = name_parts[0] if name_parts else "user"
+        number = random.randint(100, 999)
+        email = f"{base}{number}@{domain}"
+        tracker.add_name(full_name)
+        return email
+
+def calculate_luhn_check_digit(card_number_without_check: str) -> str:
+    """
+    Calculate Luhn check digit for credit card number
+    
+    Algorithm:
+    1. Starting from right, double every second digit
+    2. If doubling > 9, subtract 9
+    3. Sum all digits
+    4. Check digit = (10 - (sum % 10)) % 10
+    """
+    digits = [int(d) for d in card_number_without_check]
+    # Reverse and process from right to left
+    digits.reverse()
+    
+    total = 0
+    for i, digit in enumerate(digits):
+        if i % 2 == 0:  # Every second digit (from right)
+            doubled = digit * 2
+            if doubled > 9:
+                doubled -= 9
+            total += doubled
+        else:
+            total += digit
+    
+    check_digit = (10 - (total % 10)) % 10
+    return str(check_digit)
+
+def generate_credit_card_number(bin_pattern: str, count: int = 10) -> list:
+    """
+    Generate valid credit card numbers with given BIN pattern
+    
+    Args:
+        bin_pattern: BIN pattern with x's for random digits (e.g., "6258142602xxxxxx")
+        count: Number of cards to generate
+    
+    Returns:
+        List of valid credit card numbers (16 digits)
+    """
+    cards = []
+    
+    # Extract fixed prefix and count x's
+    fixed_prefix = bin_pattern.replace('x', '').replace('X', '')
+    x_count = len(bin_pattern) - len(fixed_prefix)
+    
+    # Credit cards are typically 16 digits
+    # If pattern is shorter, we need to fill to 16 digits
+    remaining_digits = 16 - len(bin_pattern)
+    
+    for _ in range(count):
+        # Generate random digits for x's
+        random_part = "".join([str(random.randint(0, 9)) for _ in range(x_count)])
+        
+        # Fill remaining digits to make 16 digits total
+        if remaining_digits > 0:
+            random_part += "".join([str(random.randint(0, 9)) for _ in range(remaining_digits)])
+        
+        # Construct card number without check digit (first 15 digits)
+        card_without_check = fixed_prefix + random_part
+        card_without_check = card_without_check[:15]  # Ensure 15 digits
+        
+        # Calculate Luhn check digit
+        check_digit = calculate_luhn_check_digit(card_without_check)
+        
+        # Complete card number
+        card_number = card_without_check + check_digit
+        
+        cards.append(card_number)
+    
+    return cards
+
+def generate_expiry_date() -> tuple:
+    """Generate random expiry date (MM, YYYY)"""
+    current_year = datetime.now().year
+    month = random.randint(1, 12)
+    year = random.randint(current_year, current_year + 5)
+    return (f"{month:02d}", str(year))
+
+def generate_cvv() -> str:
+    """Generate random CVV (3 digits)"""
+    return f"{random.randint(100, 999)}"
+
+def get_bin_info(bin_prefix: str) -> Dict[str, str]:
+    """
+    Get BIN (Bank Identification Number) information
+    Basic lookup - can be extended with full BIN database
+    """
+    # Common BIN patterns (simplified lookup)
+    bin_database = {
+        "625814": {
+            "type": "CREDIT",
+            "network": "CHINA_UNIONPAY",
+            "level": "BUSINESS",
+            "bank": "SAMSUNG CARD CO., LTD.",
+            "country": "Korea, Republic of",
+            "country_code": "KR"
+        },
+        "411111": {"type": "CREDIT", "network": "VISA", "level": "CLASSIC", "bank": "Test Bank", "country": "United States", "country_code": "US"},
+        "400000": {"type": "CREDIT", "network": "VISA", "level": "CLASSIC", "bank": "Test Bank", "country": "United States", "country_code": "US"},
+        "415231": {"type": "DEBIT", "network": "VISA", "level": "CLASSIC", "bank": "BBVA MEXICO S.A.", "country": "Mexico", "country_code": "MX"},
+        "520416": {"type": "DEBIT", "network": "MASTERCARD", "level": "STANDARD", "bank": "Banco Nacional de Mexico, S.A.", "country": "Mexico", "country_code": "MX"},
+        "510000": {"type": "CREDIT", "network": "MASTERCARD", "level": "STANDARD", "bank": "Test Bank", "country": "United States", "country_code": "US"},
+        "520000": {"type": "CREDIT", "network": "MASTERCARD", "level": "STANDARD", "bank": "Test Bank", "country": "United States", "country_code": "US"},
+    }
+    
+    # Try to find exact match or closest match
+    for bin_key, info in bin_database.items():
+        if bin_prefix.startswith(bin_key):
+            return info
+    
+    # Default info if not found
+    return {
+        "type": "CREDIT",
+        "network": "UNKNOWN",
+        "level": "STANDARD",
+        "bank": "Unknown Bank",
+        "country": "Unknown",
+        "country_code": "XX"
+    }
+
+def generate_python_fields(iso_code: str) -> Dict[str, Any]:
+    return {
+        "country_iso_code": iso_code,
+        "country_name": get_country_name(iso_code),
+        "gender": generate_gender(),
+        "birthday": generate_birthday(),
+        "phone": generate_phone(iso_code),
+        "street_address": generate_street_address(iso_code),
+        "postal_code": generate_postal_code(iso_code),
+        "iban": generate_iban(iso_code),
+    }
+
