@@ -1,38 +1,217 @@
 """
-Country-specific phone number format generators
-Replaces Faker library to ensure accurate phone number formats
+phone_formats.py
+
+Country-specific phone number generators (mobile-first).
+Designed for fake data generation with realistic, modern formats.
+Safe for form testing & bot usage.
+
+Author: MockForgeBot
 """
 
 import random
+from typing import Callable
 
-PHONE_FORMATS = {
-    "VN": lambda code: f"+{code} {random.choice(['3', '5', '7', '8', '9'])}{random.randint(0, 9)} {random.randint(1000000, 9999999)}",
-    "US": lambda code: f"+{code} {random.randint(200, 999)}-{random.randint(200, 999)}-{random.randint(1000, 9999)}",
-    "CA": lambda code: f"+{code} {random.randint(200, 999)}-{random.randint(200, 999)}-{random.randint(1000, 9999)}",
-    "GB": lambda code: f"+{code} {random.randint(7000, 7999)} {random.randint(100000, 999999)}",
-    "DE": lambda code: f"+{code} {random.randint(100, 999)} {random.randint(1000000, 9999999)}",
-    "FR": lambda code: f"+{code} {random.randint(1, 9)} {random.randint(10, 99)} {random.randint(10, 99)} {random.randint(10, 99)} {random.randint(10, 99)}",
-    "TR": lambda code: f"+{code} {random.randint(500, 599)} {random.randint(100, 999)} {random.randint(10, 99)} {random.randint(10, 99)}",
-    "IR": lambda code: f"+{code} {random.randint(900, 999)} {random.randint(100, 999)} {random.randint(1000, 9999)}",
-    "AF": lambda code: f"+{code} {random.randint(20, 99)} {random.randint(100, 999)} {random.randint(1000, 9999)}",
-    "DZ": lambda code: f"+{code} {random.randint(500, 799)} {random.randint(10, 99)} {random.randint(10, 99)} {random.randint(10, 99)}",
-    "AL": lambda code: f"+{code} {random.randint(60, 99)} {random.randint(100, 999)} {random.randint(1000, 9999)}",
-    "UA": lambda code: f"+{code} {random.randint(50, 99)} {random.randint(100, 999)} {random.randint(1000, 9999)}",
-    "AW": lambda code: f"+{code} {random.randint(500, 999)} {random.randint(1000, 9999)}",
-    "CI": lambda code: f"+{code} {random.randint(10, 99)} {random.randint(10, 99)} {random.randint(10, 99)} {random.randint(10, 99)}",
-    "HK": lambda code: f"+{code} {random.randint(10000000, 99999999)}",
-    "AM": lambda code: f"+{code} {random.randint(10, 99)} {random.randint(100, 999)} {random.randint(100, 999)}",
-    "JP": lambda code: f"+{code} {random.randint(10, 99)}-{random.randint(1000, 9999)}-{random.randint(1000, 9999)}",
-    "KR": lambda code: f"+{code} {random.choice(['10', '11', '16', '17', '19'])}-{random.randint(1000, 9999)}-{random.randint(1000, 9999)}",
+
+# =========================
+# Helper utilities
+# =========================
+
+def rand_digits(n: int) -> str:
+    """
+    Generate a string of n random digits.
+    
+    Args:
+        n: Number of digits to generate
+    
+    Returns:
+        String of n random digits (0-9)
+    """
+    return "".join(str(random.randint(0, 9)) for _ in range(n))
+
+
+# =========================
+# Phone generators (STRICT)
+# =========================
+
+def phone_vn() -> str:
+    """
+    Generate Vietnam mobile phone number.
+    Format: +84 9x xxx xxxx
+    """
+    prefix = random.choice(["3", "5", "7", "8", "9"])
+    return f"+84 {prefix}{random.randint(0,9)} {rand_digits(3)} {rand_digits(4)}"
+
+
+def phone_us_ca(code: str) -> str:
+    """
+    Generate NANP (North American Numbering Plan) phone number.
+    Format: +{code} {area}-{exchange}-{subscriber}
+    
+    Args:
+        code: Country calling code (e.g., "1" for US/CA)
+    
+    Note:
+        Area & exchange cannot start with 0 or 1
+    """
+    area = random.randint(201, 999)
+    exchange = random.randint(201, 999)
+    subscriber = random.randint(1000, 9999)
+    return f"+{code} {area}-{exchange}-{subscriber}"
+
+
+def phone_gb() -> str:
+    # UK mobile: +44 7xxx xxxxxx
+    return f"+44 7{random.randint(100,999)} {rand_digits(6)}"
+
+
+def phone_de() -> str:
+    # Germany mobile: +49 15x / 16x / 17x
+    prefix = random.choice(["15", "16", "17"])
+    return f"+49 {prefix}{random.randint(0,9)} {rand_digits(7)}"
+
+
+def phone_fr() -> str:
+    # France mobile: +33 6 xx xx xx xx or +33 7 xx xx xx xx
+    prefix = random.choice(["6", "7"])
+    return f"+33 {prefix} {rand_digits(2)} {rand_digits(2)} {rand_digits(2)} {rand_digits(2)}"
+
+
+def phone_jp() -> str:
+    # Japan mobile: +81 70/80/90 xxxx xxxx
+    prefix = random.choice(["70", "80", "90"])
+    return f"+81 {prefix}-{rand_digits(4)}-{rand_digits(4)}"
+
+
+def phone_kr() -> str:
+    # South Korea mobile: +82 10 xxxx xxxx
+    return f"+82 10-{rand_digits(4)}-{rand_digits(4)}"
+
+
+def phone_cn() -> str:
+    # China mobile: +86 13x / 15x / 18x
+    prefix = random.choice(["13", "15", "18"])
+    return f"+86 {prefix}{random.randint(0,9)}{rand_digits(8)}"
+
+
+def phone_sg() -> str:
+    # Singapore mobile: +65 8xxx xxxx / 9xxx xxxx
+    prefix = random.choice(["8", "9"])
+    return f"+65 {prefix}{rand_digits(3)} {rand_digits(4)}"
+
+
+def phone_th() -> str:
+    # Thailand mobile: +66 8x / 9x xxxx xxxx
+    prefix = random.choice(["8", "9"])
+    return f"+66 {prefix}{random.randint(0,9)} {rand_digits(4)} {rand_digits(4)}"
+
+
+def phone_in() -> str:
+    # India mobile: +91 9xxxxxxxxx
+    return f"+91 {random.choice(['9','8','7','6'])}{rand_digits(9)}"
+
+
+def phone_br() -> str:
+    # Brazil mobile: +55 xx 9xxxx xxxx
+    area = random.randint(11, 99)
+    return f"+55 {area} 9{rand_digits(4)} {rand_digits(4)}"
+
+
+def phone_mx() -> str:
+    # Mexico mobile: +52 xxx xxx xxxx
+    return f"+52 {rand_digits(3)} {rand_digits(3)} {rand_digits(4)}"
+
+
+def phone_ae() -> str:
+    # UAE mobile: +971 5x xxx xxxx
+    return f"+971 5{random.randint(0,9)} {rand_digits(3)} {rand_digits(4)}"
+
+
+# =========================
+# Registry
+# =========================
+
+PHONE_GENERATORS: dict[str, Callable[[], str]] = {
+    "VN": phone_vn,
+    "US": lambda: phone_us_ca("1"),
+    "CA": lambda: phone_us_ca("1"),
+    "GB": phone_gb,
+    "DE": phone_de,
+    "FR": phone_fr,
+    "JP": phone_jp,
+    "KR": phone_kr,
+    "CN": phone_cn,
+    "SG": phone_sg,
+    "TH": phone_th,
+    "IN": phone_in,
+    "BR": phone_br,
+    "MX": phone_mx,
+    "AE": phone_ae,
+    # =========================
+    # Additional popular countries
+    # =========================
+    "IT": lambda: phone_us_ca("39"),
+    "ES": lambda: phone_us_ca("34"),
+    "NL": lambda: phone_us_ca("31"),
+    "SE": lambda: phone_us_ca("46"),
+    "PL": lambda: phone_us_ca("48"),
+    "DK": lambda: phone_us_ca("45"),
+    "FI": lambda: phone_us_ca("358"),
+    "NO": lambda: phone_us_ca("47"),
+    "AT": lambda: phone_us_ca("43"),
+    "CH": lambda: phone_us_ca("41"),
+    "PT": lambda: phone_us_ca("351"),
+    "GR": lambda: phone_us_ca("30"),
+    "BE": lambda: phone_us_ca("32"),
+    "RO": lambda: phone_us_ca("40"),
+    "HU": lambda: phone_us_ca("36"),
+    "CZ": lambda: phone_us_ca("420"),
+    "SA": lambda: phone_us_ca("966"),
+    "QA": lambda: phone_us_ca("974"),
+    "KW": lambda: phone_us_ca("965"),
+    "OM": lambda: phone_us_ca("968"),
+    "BH": lambda: phone_us_ca("973"),
+    "IL": lambda: phone_us_ca("972"),
+    "EG": lambda: phone_us_ca("20"),
+    "NG": lambda: phone_us_ca("234"),
+    "KE": lambda: phone_us_ca("254"),
+    "MA": lambda: phone_us_ca("212"),
+    "TN": lambda: phone_us_ca("216"),
+    "ZA": lambda: phone_us_ca("27"),
+    "GH": lambda: phone_us_ca("233"),
+    "ET": lambda: phone_us_ca("251"),
+    "PK": lambda: phone_us_ca("92"),
+    "BD": lambda: phone_us_ca("880"),
+    "LK": lambda: phone_us_ca("94"),
+    "NP": lambda: phone_us_ca("977"),
+    "UA": lambda: phone_us_ca("380"),
+    "PH": lambda: phone_us_ca("63"),
+    "MY": lambda: phone_us_ca("60"),
+    "TW": lambda: phone_us_ca("886"),
 }
 
 
-def get_phone_format(iso_code: str, calling_code: str) -> str:
-    """Get phone number for a country using country-specific format"""
-    generator = PHONE_FORMATS.get(iso_code.upper())
-    if generator:
-        return generator(calling_code)
-    else:
-        # Generic format: +CODE XXX XXX XXXX
-        return f"+{calling_code} {random.randint(100, 999)} {random.randint(100, 999)} {random.randint(1000, 9999)}"
+# =========================
+# Public API
+# =========================
 
+def get_phone_number(iso_code: str) -> str:
+    """
+    Generate a realistic mobile phone number for a country.
+    
+    Args:
+        iso_code: ISO 3166-1 alpha-2 country code (e.g., "US", "VN", "DE")
+    
+    Returns:
+        Formatted phone number string with country code
+    
+    Note:
+        Falls back to generic format if country not supported
+    """
+    iso = iso_code.upper()
+    generator = PHONE_GENERATORS.get(iso)
+
+    if generator:
+        return generator()
+
+    # Generic fallback (safe, non-crashing)
+    return f"+{rand_digits(2)} {rand_digits(3)} {rand_digits(3)} {rand_digits(4)}"

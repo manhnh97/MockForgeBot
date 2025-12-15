@@ -102,7 +102,18 @@ STREET_NAMES = {
 }
 
 
-def get_street_names(iso_code: str) -> list:
-    """Get street names for a country"""
+def get_street_names(iso_code: str) -> list[str]:
+    """
+    Get list of street names for a country.
+    
+    Args:
+        iso_code: ISO 3166-1 alpha-2 country code
+    
+    Returns:
+        List of street name strings
+    
+    Note:
+        Falls back to generic English street names if country not supported
+    """
     return STREET_NAMES.get(iso_code.upper(), ["Main Street", "Oak Avenue", "Park Road", "Elm Street"])
 

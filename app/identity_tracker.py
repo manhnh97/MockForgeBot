@@ -1,12 +1,14 @@
 """
-Identity tracker to freeze identity per request - prevent reuse of names and email domains
+Identity tracker to freeze identity per request - prevent reuse of names, emails, and email domains
 """
-from typing import Set, Dict
+from typing import Set
 import threading
+import random
 
 class IdentityTracker:
     def __init__(self):
         self.used_names: Set[str] = set()
+        self.used_emails: Set[str] = set()
         self.used_email_domains: Set[str] = set()
         self.lock = threading.Lock()
     
@@ -14,6 +16,7 @@ class IdentityTracker:
         """Reset tracker for new request"""
         with self.lock:
             self.used_names.clear()
+            self.used_emails.clear()
             self.used_email_domains.clear()
     
     def is_name_used(self, name: str) -> bool:
@@ -25,6 +28,16 @@ class IdentityTracker:
         """Mark name as used"""
         with self.lock:
             self.used_names.add(name.lower())
+    
+    def is_email_used(self, email: str) -> bool:
+        """Check if email has been used"""
+        with self.lock:
+            return email.lower() in self.used_emails
+    
+    def add_email(self, email: str):
+        """Mark email as used"""
+        with self.lock:
+            self.used_emails.add(email.lower())
     
     def is_domain_used(self, domain: str) -> bool:
         """Check if email domain has been used"""
@@ -41,14 +54,11 @@ class IdentityTracker:
         with self.lock:
             unused = [d for d in available_domains if d.lower() not in self.used_email_domains]
             if unused:
-                domain = unused[0]
+                domain = random.choice(unused)
                 self.used_email_domains.add(domain.lower())
                 return domain
-            # If all used, reset and use first
-            self.used_email_domains.clear()
-            domain = available_domains[0]
-            self.used_email_domains.add(domain.lower())
-            return domain
+            # If all used, return default fallback
+            return "gmail.com"
 
 # Global tracker instance
 tracker = IdentityTracker()

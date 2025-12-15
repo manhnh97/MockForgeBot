@@ -1,12 +1,18 @@
+"""
+Data generator module for creating fake user profiles
+"""
 import random
-import re
-import pycountry
+import string
+import unicodedata
 from datetime import datetime, timedelta
 from typing import Dict, Any
+
+import pycountry
+
 from identity_tracker import tracker
 from data.street_names import get_street_names
 from data.postal_formats import get_postal_code
-from data.phone_formats import get_phone_format
+from data.phone_formats import get_phone_number
 
 # Country lookup table - deterministic, NO AI
 COUNTRY_LOOKUP = {}
@@ -21,7 +27,88 @@ def get_country_name(iso_code: str) -> str:
     assert country_name is not None, f"Invalid ISO code: {iso_code}"
     return country_name
 
-def generate_gender() -> str:
+def infer_gender_from_name(full_name: str) -> str:
+    """
+    Infer gender from name using common patterns
+    Returns: 'male', 'female', or 'other'
+    """
+    if not full_name:
+        return random.choice(["male", "female", "other"])
+    
+    name_lower = full_name.lower()
+    name_parts = name_lower.split()
+    
+    # Common female name patterns (first names)
+    female_first_names = [
+        'emily', 'sophie', 'sarah', 'marie', 'maria', 'maría', 'anna', 'ana',
+        'sanne', 'giulia', 'sofía', 'fatima', 'sunita', 'lim', 'ling', 'mei',
+        'hong', 'thu', 'lan', 'mai', 'ngoc', 'hoa', 'yen', 'linh', 'ha',
+        'yuki', 'sakura', 'akiko', 'yumi', 'naomi', 'mei', 'hana',
+        'so-young', 'min-jung', 'ji-eun', 'hye-jin', 'seo-yeon',
+        'xiaoli', 'mei', 'fang', 'jing', 'li', 'yan', 'hui', 'wen'
+    ]
+    
+    # Common male name patterns (first names)
+    male_first_names = [
+        'johannes', 'erik', 'james', 'john', 'michael', 'david', 'robert',
+        'william', 'richard', 'thomas', 'christopher', 'daniel', 'matthew',
+        'anthony', 'mark', 'donald', 'paul', 'steven', 'andrew', 'joshua',
+        'kenneth', 'kevin', 'brian', 'george', 'edward', 'ronald', 'timothy',
+        'jason', 'jeffrey', 'ryan', 'jacob', 'gary', 'nicholas', 'eric',
+        'stephen', 'jonathan', 'larry', 'justin', 'scott', 'brandon', 'benjamin',
+        'samuel', 'frank', 'gregory', 'raymond', 'alexander', 'patrick', 'jack',
+        'dennis', 'jerry', 'tyler', 'aaron', 'jose', 'henry', 'adam', 'douglas',
+        'nathan', 'zachary', 'kyle', 'noah', 'ethan', 'jeremy', 'walter',
+        'christian', 'keith', 'roger', 'terry', 'gerald', 'harold', 'sean',
+        'austin', 'carl', 'arthur', 'lawrence', 'dylan', 'jesse', 'jordan',
+        'bryan', 'billy', 'bruce', 'gabriel', 'logan', 'albert', 'alan',
+        'juan', 'wayne', 'roy', 'ralph', 'eugene', 'louis', 'russell',
+        'philip', 'akira', 'hiroshi', 'takeshi', 'kenji', 'yuki', 'ryo',
+        'seung-jae', 'min-ho', 'ji-hoon', 'dong-hyun', 'sang-min',
+        'xiaoming', 'wei', 'jun', 'ming', 'feng', 'lei', 'gang', 'qiang',
+        'sipho', 'thabo', 'kwame', 'kofi'
+    ]
+    
+    # Vietnamese female patterns
+    vietnamese_female_patterns = ['le thi', 'nguyen thi', 'tran thi', 'pham thi', 'hoang thi']
+    
+    # Check Vietnamese patterns first (most specific)
+    for pattern in vietnamese_female_patterns:
+        if pattern in name_lower:
+            return "female"
+    
+    # Check first name (most reliable indicator)
+    if name_parts:
+        first_name = name_parts[0]
+        
+        # Check for female patterns
+        for pattern in female_first_names:
+            if pattern == first_name or first_name.startswith(pattern) or pattern in first_name:
+                return "female"
+        
+        # Check for male patterns
+        for pattern in male_first_names:
+            if pattern == first_name or first_name.startswith(pattern) or pattern in first_name:
+                return "male"
+    
+    # Check full name for additional patterns
+    for pattern in female_first_names:
+        if pattern in name_lower:
+            return "female"
+    
+    for pattern in male_first_names:
+        if pattern in name_lower:
+            return "male"
+    
+    # Fallback: random if cannot determine
+    return random.choice(["male", "female", "other"])
+
+def generate_gender(full_name: str = None) -> str:
+    """
+    Generate gender - infer from name if provided, otherwise random
+    """
+    if full_name:
+        return infer_gender_from_name(full_name)
     return random.choice(["male", "female", "other"])
 
 def generate_birthday() -> str:
@@ -75,17 +162,9 @@ def get_country_calling_code(iso_code: str) -> str:
 def generate_phone(iso_code: str) -> str:
     """Generate phone number using country-specific format templates (no Faker)"""
     iso_code = iso_code.upper()
-    calling_code = get_country_calling_code(iso_code)
-    
-    if not calling_code:
-        return f"+{random.randint(1, 999)} {random.randint(100000000, 999999999)}"
     
     # Use phone format from data file
-    phone = get_phone_format(iso_code, calling_code)
-    
-    # Validate VN phone format
-    if iso_code == "VN":
-        assert re.match(r'^\+84 [3-9]\d{1} \d{7}$', phone), f"Invalid VN phone format: {phone}"
+    phone = get_phone_number(iso_code)
     
     return phone
 
@@ -177,36 +256,58 @@ def generate_iban(iso_code: str) -> str:
     
     return formatted_iban
 
+def generate_random_string(length: int) -> str:
+    """Generate a random string of lowercase letters and numbers"""
+    return ''.join(random.choices(string.ascii_lowercase + string.digits, k=length))
+
+def remove_non_ascii(name: str) -> str:
+    """Normalize name to remove non-ASCII characters"""
+    # Normalize to decompose characters and then filter out non-ASCII ones
+    normalized_name = unicodedata.normalize('NFKD', name)
+    return ''.join([c for c in normalized_name if ord(c) < 128])
+
 def generate_email_from_name(full_name: str) -> str:
-    """Generate email from name - freeze identity per request (no reuse)"""
+    """
+    Generate email from name - freeze identity per request (no reuse).
+    
+    Args:
+        full_name: Full name to generate email from
+    
+    Returns:
+        Generated email address string
+    """
+    # Remove non-ASCII characters from full name
+    full_name = remove_non_ascii(full_name)
+    
     name_parts = full_name.lower().split()
-    domains = ["gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "example.com"]
+    domains = ["gmail.com", "yahoo.com", "outlook.com", "hotmail.com"]
     
     # Get unused domain (freeze identity - no reuse)
     domain = tracker.get_unused_domain(domains)
     
+    # Generate a random part for the email username
     if len(name_parts) >= 2:
         first = name_parts[0]
         last = name_parts[-1]
-        number = random.randint(10, 99)
-        email = f"{first}.{last}{number}@{domain}"
-        
-        # Check if name already used, regenerate if needed
-        max_attempts = 10
-        attempt = 0
-        while tracker.is_name_used(full_name) and attempt < max_attempts:
-            number = random.randint(10, 99)
-            email = f"{first}.{last}{number}@{domain}"
-            attempt += 1
-        
-        tracker.add_name(full_name)
-        return email
+        # Generate random email parts using first and last name
+        username = f"{first}.{last}{generate_random_string(4)}"
     else:
-        base = name_parts[0] if name_parts else "user"
-        number = random.randint(100, 999)
-        email = f"{base}{number}@{domain}"
-        tracker.add_name(full_name)
-        return email
+        # If single name is provided, just generate random characters
+        username = f"{generate_random_string(6)}"
+    
+    email = f"{username}@{domain}"
+    
+    # Check if email already used, regenerate if needed
+    max_attempts = 10
+    attempt = 0
+    while tracker.is_email_used(email) and attempt < max_attempts:
+        username = f"{generate_random_string(6)}"  # regenerate username if email exists
+        email = f"{username}@{domain}"
+        attempt += 1
+        
+    tracker.add_email(email)  # Store email in tracker to avoid reuse
+    tracker.add_name(full_name)  # Store name to ensure uniqueness
+    return email
 
 def calculate_luhn_check_digit(card_number_without_check: str) -> str:
     """
@@ -235,7 +336,11 @@ def calculate_luhn_check_digit(card_number_without_check: str) -> str:
     check_digit = (10 - (total % 10)) % 10
     return str(check_digit)
 
-def generate_credit_card_number(bin_pattern: str, count: int = 10) -> list:
+# Constants
+CREDIT_CARD_LENGTH = 16
+CARD_WITHOUT_CHECK_LENGTH = 15
+
+def generate_credit_card_number(bin_pattern: str, count: int = 10) -> list[str]:
     """
     Generate valid credit card numbers with given BIN pattern
     
@@ -254,7 +359,7 @@ def generate_credit_card_number(bin_pattern: str, count: int = 10) -> list:
     
     # Credit cards are typically 16 digits
     # If pattern is shorter, we need to fill to 16 digits
-    remaining_digits = 16 - len(bin_pattern)
+    remaining_digits = CREDIT_CARD_LENGTH - len(bin_pattern)
     
     for _ in range(count):
         # Generate random digits for x's
@@ -266,7 +371,7 @@ def generate_credit_card_number(bin_pattern: str, count: int = 10) -> list:
         
         # Construct card number without check digit (first 15 digits)
         card_without_check = fixed_prefix + random_part
-        card_without_check = card_without_check[:15]  # Ensure 15 digits
+        card_without_check = card_without_check[:CARD_WITHOUT_CHECK_LENGTH]  # Ensure 15 digits
         
         # Calculate Luhn check digit
         check_digit = calculate_luhn_check_digit(card_without_check)
@@ -278,7 +383,7 @@ def generate_credit_card_number(bin_pattern: str, count: int = 10) -> list:
     
     return cards
 
-def generate_expiry_date() -> tuple:
+def generate_expiry_date() -> tuple[str, str]:
     """Generate random expiry date (MM, YYYY)"""
     current_year = datetime.now().year
     month = random.randint(1, 12)
@@ -328,6 +433,15 @@ def get_bin_info(bin_prefix: str) -> Dict[str, str]:
     }
 
 def generate_python_fields(iso_code: str) -> Dict[str, Any]:
+    """
+    Generate Python-based fields for a user profile.
+    
+    Args:
+        iso_code: ISO 3166-1 alpha-2 country code
+    
+    Returns:
+        Dictionary containing generated profile fields
+    """
     return {
         "country_iso_code": iso_code,
         "country_name": get_country_name(iso_code),

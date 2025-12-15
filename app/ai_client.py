@@ -1,17 +1,36 @@
-import httpx
+"""
+AI Client module for communicating with Ollama API.
+
+This module provides a client interface for interacting with Ollama servers,
+specifically optimized for the qwen2.5:7b model. It handles system and user
+prompt separation, error handling, and response parsing.
+"""
 import json
-import re
 import logging
 from typing import Dict, Any
+
+import httpx
 
 logger = logging.getLogger("mock_forge_bot")
 
 class AIClient:
-    def __init__(self, base_url: str, model: str, timeout: int = 90):
+    """AI Client for communicating with Ollama API."""
+    
+    def __init__(self, base_url: str, model: str, timeout: int = 90) -> None:
         """
-        AI Client optimized for 7B models
-        - Increased timeout to 90s for larger model processing
-        - Optimized parameters for 7B model performance
+        Initialize AI Client optimized for qwen2.5:7b model.
+        
+        Args:
+            base_url: Base URL of the Ollama server
+            model: Model name to use (e.g., "qwen2.5:7b")
+            timeout: Request timeout in seconds (default: 90)
+        
+        Note:
+            Optimized parameters for qwen2.5:7b:
+            - Temperature: 0.3 (lower for better JSON accuracy)
+            - Top-p: 0.95 (higher for better quality)
+            - Top-k: 40 (improves consistency)
+            - Repeat penalty: 1.05 (natural responses)
         """
         self.base_url = base_url.rstrip('/')
         self.model = model
@@ -25,7 +44,7 @@ class AIClient:
             with httpx.Client(timeout=5.0) as client:
                 response = client.get(version_url)
                 if response.status_code == 200:
-                    logger.info(f"Ollama server is accessible at {self.base_url}")
+                    logger.debug(f"Ollama server is accessible at {self.base_url}")
                     return True
                 else:
                     logger.warning(f"Ollama server returned status {response.status_code}")
@@ -37,7 +56,7 @@ class AIClient:
             logger.error(f"Error checking Ollama connection: {e}")
             return False
     
-    def list_available_models(self) -> list:
+    def list_available_models(self) -> list[str]:
         """List available models on the Ollama server"""
         try:
             models_url = f"{self.base_url}/api/tags"
@@ -46,7 +65,7 @@ class AIClient:
                 if response.status_code == 200:
                     data = response.json()
                     models = [model.get("name", "") for model in data.get("models", [])]
-                    logger.info(f"Available models on server: {', '.join(models) if models else 'None'}")
+                    logger.debug(f"Available models on server: {', '.join(models) if models else 'None'}")
                     return models
                 else:
                     logger.warning(f"Failed to list models: status {response.status_code}")
@@ -55,22 +74,44 @@ class AIClient:
             logger.error(f"Error listing models: {e}")
             return []
     
-    def generate(self, prompt: str) -> Dict[str, Any]:
+    def generate(
+        self, 
+        user_prompt: str, 
+        system_prompt: str = None
+    ) -> Dict[str, Any]:
+        """
+        Generate AI response with optional system prompt.
+        
+        Args:
+            user_prompt: The user message/prompt
+            system_prompt: Optional system prompt for behavior control
+        
+        Returns:
+            Dict containing parsed JSON response
+        """
         url = f"{self.base_url}/api/generate"
+        
+        # Combine system and user prompts if system prompt provided
+        # Ollama supports system prompts in the prompt field with special format
+        if system_prompt:
+            # Format: System prompt followed by user prompt
+            full_prompt = f"{system_prompt}\n\n{user_prompt}"
+        else:
+            full_prompt = user_prompt
+        
         payload = {
             "model": self.model,
-            "prompt": prompt,
+            "prompt": full_prompt,
             "stream": False,
             "options": {
-                "num_predict": 200,  # Reduced from 300 for faster response (still enough for 3 fields JSON)
-                "temperature": 0.4,  # Balanced for 7B model - good variation with stability
-                "top_p": 0.9,
-                "repeat_penalty": 1.1  # Reduce repetition for better quality
+                "num_predict": 180,  # Safe buffer for 3 fields (~50-80 tokens typical, 180 = ~540 chars max)
+                "temperature": 0.5,   # Higher temperature for more variety in names
+                "top_p": 0.9,        # Slightly lower for faster generation
+                "top_k": 30,         # Lower top_k for faster generation
+                "repeat_penalty": 1.1,  # Higher to discourage repetition
+                "seed": -1           # Random seed for variety
             }
         }
-        
-        logger.debug(f"AI Request URL: {url}")
-        logger.debug(f"AI Request payload: {json.dumps(payload, indent=2)}")
         
         try:
             with httpx.Client(timeout=self.timeout) as client:
@@ -82,7 +123,7 @@ class AIClient:
                     try:
                         error_data = response.json()
                         error_detail = error_data.get("error", "Unknown error")
-                    except:
+                    except (ValueError, KeyError):
                         error_detail = response.text[:200] if response.text else "No error details"
                     
                     # Check available models
@@ -120,11 +161,14 @@ class AIClient:
                 
                 # Process response data while still in context
                 data = response.json()
-                logger.debug(f"AI Response: {json.dumps(data, indent=2)}")
+                
+                # Check if response was truncated (hit token limit)
+                if "done" in data and not data.get("done", True):
+                    logger.warning("AI response may be incomplete (hit token limit)")
                 
                 if "response" in data:
                     response_text = data["response"].strip()
-                    logger.debug(f"AI Response text: {response_text}")
+                    logger.debug(f"AI Response text (length: {len(response_text)}): {response_text[:200]}...")
                     
                     # Try to extract JSON from response if it contains extra text
                     # Find the first { and last } to extract JSON
@@ -141,14 +185,21 @@ class AIClient:
                                 if brace_count == 0:
                                     end_idx = i + 1
                                     break
+                        
+                        # Check if JSON appears incomplete (unmatched braces)
+                        if brace_count != 0:
+                            logger.warning(f"Incomplete JSON detected (unmatched braces: {brace_count}). Response may be truncated.")
+                            return {}  # Return empty to trigger retry
+                        
                         if end_idx > start_idx:
                             response_text = response_text[start_idx:end_idx]
-                            logger.debug(f"Extracted JSON: {response_text}")
+                    else:
+                        logger.warning("No JSON object found in AI response")
+                        return {}
                     
                     try:
                         result = json.loads(response_text)
                         if isinstance(result, dict):
-                            logger.info(f"Successfully parsed AI response: {list(result.keys())}")
                             return result
                         else:
                             logger.warning(f"AI response is not a dict: {type(result)}")

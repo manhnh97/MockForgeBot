@@ -1,18 +1,31 @@
-import os
+"""
+Main bot module for Telegram bot functionality.
+
+This module handles all Telegram bot commands including:
+- /fake: Generate fake user profiles
+- /gen: Generate credit card numbers
+- /bin: Look up BIN information
+- /iban: Generate IBANs
+- /me: Show user profile
+- /menu: Show command menu
+"""
 import json
 import html
 import traceback
 import re
+import time
+from typing import Dict, Any
+
 import httpx
-from typing import Dict
 from pyrogram import Client, filters
 from pyrogram.types import Message
 from pyrogram.enums import ParseMode, ChatAction
-from dotenv import load_dotenv
+
 from ai_client import AIClient
-from prompts import build_prompt
+from user_prompts import build_profile_prompt
+from system_prompts import PROFILE_SYSTEM_PROMPT, BIN_SYSTEM_PROMPT
 from data_generator import (
-    generate_python_fields, 
+    generate_python_fields,
     generate_email_from_name,
     generate_credit_card_number,
     generate_expiry_date,
@@ -22,41 +35,160 @@ from data_generator import (
 from identity_tracker import tracker
 from formatter import format_user_profile
 from logger_config import setup_logger
-
-load_dotenv()
+from config import config
 
 logger = setup_logger()
 
-api_id = int(os.getenv("TELEGRAM_API_ID"))
-api_hash = os.getenv("TELEGRAM_API_HASH")
-bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
-ai_base_url = os.getenv("AI_BASE_URL", "http://192.100.50.100:11434")
-ai_model = os.getenv("AI_MODEL", "testdata-de-runtime")
+# Constants
+DEFAULT_CARD_QUANTITY = 10
+MIN_CARD_QUANTITY = 1
+MAX_CARD_QUANTITY = 100
+CREDIT_CARD_LENGTH = 16
+BIN_LENGTH = 6
+MAX_BIN_LENGTH = 15
+MAX_EMAIL_GENERATION_ATTEMPTS = 10
+MAX_AI_RETRIES = 1
 
-# Admin IDs (comma-separated)
-admin_ids_str = os.getenv("ADMIN_IDS", "")
-admin_ids = [int(uid.strip()) for uid in admin_ids_str.split(",") if uid.strip().isdigit()] if admin_ids_str else []
+# Validate configuration
+if not config.validate():
+    missing = config.get_missing_config()
+    raise ValueError(
+        f"Missing required configuration: {', '.join(missing)}. "
+        "Please set these environment variables or add them to .env file."
+    )
 
-ai_client = AIClient(ai_base_url, ai_model)
+ai_client = AIClient(config.AI_BASE_URL, config.AI_MODEL, config.AI_TIMEOUT)
 
 app = Client(
-    "mock_forge_bot",
-    api_id=api_id,
-    api_hash=api_hash,
-    bot_token=bot_token
+    config.BOT_SESSION_NAME,
+    api_id=config.TELEGRAM_API_ID,
+    api_hash=config.TELEGRAM_API_HASH,
+    bot_token=config.TELEGRAM_BOT_TOKEN
 )
 
 # Cache bot username to avoid FloodWait
-bot_username = None
-_username_lock = False  # Simple lock to prevent concurrent requests
+bot_username: str | None = None
+_username_lock: bool = False  # Simple lock to prevent concurrent requests
+
+def _validate_ai_profile_result(ai_result: Dict[str, Any], attempt: int) -> bool:
+    """
+    Validate AI-generated profile result.
+    
+    Args:
+        ai_result: AI response dictionary
+        attempt: Current attempt number (for logging)
+    
+    Returns:
+        True if valid, False otherwise
+    """
+    if not ai_result or not isinstance(ai_result, dict):
+        logger.warning(f"AI result is empty or invalid (attempt {attempt + 1})")
+        return False
+    
+    # Check required fields
+    if "full_name" not in ai_result or not ai_result["full_name"]:
+        logger.warning(f"AI result missing 'full_name' (attempt {attempt + 1})")
+        return False
+    
+    # Validate full_name is not empty and not a place name
+    full_name = str(ai_result["full_name"]).strip()
+    if len(full_name) <= 2 or full_name.lower().endswith(("city", "province", "state", "region")):
+        logger.warning(f"AI result 'full_name' invalid: {full_name} (attempt {attempt + 1})")
+        return False
+    
+    # Check city
+    if "city" not in ai_result or not ai_result["city"]:
+        logger.warning(f"AI result missing 'city' (attempt {attempt + 1})")
+        return False
+    
+    # Check state_or_region
+    if "state_or_region" not in ai_result or not ai_result["state_or_region"]:
+        logger.warning(f"AI result missing 'state_or_region' (attempt {attempt + 1})")
+        return False
+    
+    return True
+
+
+def _generate_ai_profile_with_retry(user_prompt: str, max_retries: int = 1) -> Dict[str, Any] | None:
+    """
+    Generate AI profile with retry logic.
+    
+    Args:
+        user_prompt: User prompt for AI generation
+        max_retries: Maximum number of retry attempts
+    
+    Returns:
+        Validated AI result dictionary or None if all attempts failed
+    """
+    ai_result = None
+    for attempt in range(max_retries + 1):
+        try:
+            ai_result = ai_client.generate(
+                user_prompt=user_prompt,
+                system_prompt=PROFILE_SYSTEM_PROMPT
+            )
+            
+            # Validate AI result
+            if _validate_ai_profile_result(ai_result, attempt):
+                break
+            
+            # If validation failed and it's not the last attempt, retry
+            if attempt < max_retries:
+                logger.debug(f"Retrying AI generation (attempt {attempt + 2}/{max_retries + 1})...")
+                ai_result = None
+        except Exception as e:
+            logger.error(f"Error calling AI (attempt {attempt + 1}): {e}")
+            if attempt < max_retries:
+                logger.debug(f"Retrying AI generation (attempt {attempt + 2}/{max_retries + 1})...")
+                ai_result = None
+            else:
+                raise
+    
+    return ai_result
+
 
 def is_admin(user_id: int) -> bool:
-    """Check if user is admin"""
-    return user_id in admin_ids
+    """
+    Check if user is admin.
+    
+    Args:
+        user_id: Telegram user ID
+    
+    Returns:
+        True if user is admin, False otherwise
+    """
+    return user_id in config.ADMIN_IDS
 
-async def send_to_admin(client: Client, message: Message, output_text: str, command_used: str = ""):
-    """Send copy of output message to admin if user is not admin"""
-    if not admin_ids:
+def get_requester_name(message: Message) -> str:
+    """
+    Extract requester name from message.
+    
+    Args:
+        message: Telegram message object
+    
+    Returns:
+        Formatted requester name string
+    """
+    if not message.from_user:
+        return "User"
+    
+    requester_name = message.from_user.first_name or "User"
+    if message.from_user.last_name:
+        requester_name = f"{requester_name} {message.from_user.last_name}"
+    
+    return requester_name
+
+async def send_to_admin(client: Client, message: Message, output_text: str, command_used: str = "") -> None:
+    """
+    Send copy of output message to admin if user is not admin.
+    
+    Args:
+        client: Pyrogram Client instance
+        message: Original Telegram message
+        output_text: Formatted output text to send
+        command_used: Command that was used (for logging)
+    """
+    if not config.ADMIN_IDS:
         return  # No admin configured
     
     user_id = message.from_user.id if message.from_user else None
@@ -78,7 +210,7 @@ async def send_to_admin(client: Client, message: Message, output_text: str, comm
         full_output = admin_header + output_text
         
         # Send to all admins
-        for admin_id in admin_ids:
+        for admin_id in config.ADMIN_IDS:
             try:
                 await client.send_message(admin_id, full_output, parse_mode=ParseMode.HTML)
                 logger.info(f"Sent output copy to admin {admin_id} for command {command_used} from user {user_id}")
@@ -88,7 +220,15 @@ async def send_to_admin(client: Client, message: Message, output_text: str, comm
         logger.error(f"Error sending to admin: {e}")
 
 async def get_bot_username(client: Client) -> str:
-    """Get bot username with caching to avoid FloodWait"""
+    """
+    Get bot username with caching to avoid FloodWait.
+    
+    Args:
+        client: Pyrogram Client instance
+    
+    Returns:
+        Bot username as string (e.g., "@ccmkay_bot")
+    """
     global bot_username, _username_lock
     
     # Return cached username if available
@@ -97,17 +237,17 @@ async def get_bot_username(client: Client) -> str:
     
     # Prevent concurrent requests
     if _username_lock:
-        return "@ccmkay_bot"  # Return default while another request is in progress
+        return config.DEFAULT_BOT_USERNAME  # Return default while another request is in progress
     
     try:
         _username_lock = True
         me = await client.get_me()
-        bot_username = f"@{me.username}" if me.username else "@ccmkay_bot"
-        logger.info(f"Bot username cached: {bot_username}")
+        bot_username = f"@{me.username}" if me.username else config.DEFAULT_BOT_USERNAME
+        logger.debug(f"Bot username cached: {bot_username}")
         return bot_username
     except Exception as e:
         logger.warning(f"Failed to get bot username: {e}. Using default.")
-        bot_username = "@ccmkay_bot"
+        bot_username = config.DEFAULT_BOT_USERNAME
         return bot_username
     finally:
         _username_lock = False
@@ -120,25 +260,58 @@ COUNTRY_CODE_ALIASES = {
 }
 
 def normalize_country_code(code: str) -> str:
-    """Normalize country code, handling aliases"""
+    """
+    Normalize country code, handling aliases.
+    
+    Args:
+        code: Country code string (e.g., "UK", "EN")
+    
+    Returns:
+        Normalized ISO country code (e.g., "GB" for "UK")
+    """
     code_upper = code.upper()
     return COUNTRY_CODE_ALIASES.get(code_upper, code_upper)
 
 def is_valid_iso_code(code: str) -> bool:
+    """
+    Check if a string is a valid ISO 3166-1 alpha-2 country code.
+    
+    Args:
+        code: Country code string to validate
+    
+    Returns:
+        True if valid ISO code (2 letters), False otherwise
+    """
     return len(code) == 2 and code.isalpha()
 
 def is_credit_card_pattern(text: str) -> bool:
-    """Check if input is a credit card BIN pattern (contains digits and x's)"""
+    """
+    Check if input is a credit card BIN pattern (contains digits and x's).
+    
+    Args:
+        text: Input string to check
+    
+    Returns:
+        True if text matches credit card pattern format, False otherwise
+    """
     # Pattern: digits and x's, at least 6 characters
     pattern = re.compile(r'^[0-9xX]+$')
-    return bool(pattern.match(text)) and len(text) >= 6 and ('x' in text.lower())
+    return bool(pattern.match(text)) and len(text) >= BIN_LENGTH and ('x' in text.lower())
 
 def is_bin_only(text: str) -> bool:
-    """Check if input is just a BIN (digits only, 6-15 digits)"""
-    return text.isdigit() and 6 <= len(text) <= 15
+    """
+    Check if input is just a BIN (digits only, 6-15 digits).
+    
+    Args:
+        text: Input string to check
+    
+    Returns:
+        True if text is a valid BIN format, False otherwise
+    """
+    return text.isdigit() and BIN_LENGTH <= len(text) <= MAX_BIN_LENGTH
 
 @app.on_message(filters.command("gen"))
-async def handle_gen_command(client: Client, message: Message):
+async def handle_gen_command(client: Client, message: Message) -> None:
     """Handle credit card generation with format: BIN|MM|YYYY|CVV"""
     parts = message.text.split()
     
@@ -166,25 +339,25 @@ async def handle_gen_command(client: Client, message: Message):
     input_text = parts[1]
     
     # Parse quantity if provided (default: 10)
-    quantity = 10
+    quantity = DEFAULT_CARD_QUANTITY
     if len(parts) >= 3:
         try:
             quantity = int(parts[2])
             # Limit quantity between 1 and 100
-            quantity = max(1, min(100, quantity))
+            quantity = max(MIN_CARD_QUANTITY, min(MAX_CARD_QUANTITY, quantity))
         except ValueError:
-            quantity = 10
+            quantity = DEFAULT_CARD_QUANTITY
     
     # Check if it's just a BIN (digits only, 6-15 digits)
     if is_bin_only(input_text):
         # Calculate how many digits needed to make 16 digits total
-        digits_needed = 16 - len(input_text)
+        digits_needed = CREDIT_CARD_LENGTH - len(input_text)
         if digits_needed > 0:
             # Create pattern with x's for remaining digits
             auto_pattern = f"{input_text}{'x' * digits_needed}|xx|xxxx|xxx"
         else:
             # BIN is already 16 digits, use as is
-            auto_pattern = f"{input_text[:16]}|xx|xxxx|xxx"
+            auto_pattern = f"{input_text[:CREDIT_CARD_LENGTH]}|xx|xxxx|xxx"
         await handle_credit_card_generation_advanced(client, message, auto_pattern, quantity)
         return
     
@@ -197,12 +370,12 @@ async def handle_gen_command(client: Client, message: Message):
             # Auto-generate pattern: BINxxxxxx|xx|xxxx|xxx
             # Calculate how many x's needed to make 16 digits total
             fixed_digits = len(input_text.replace('x', '').replace('X', ''))
-            x_needed = 16 - len(input_text)
+            x_needed = CREDIT_CARD_LENGTH - len(input_text)
             if x_needed > 0:
                 auto_pattern = f"{input_text}{'x' * x_needed}|xx|xxxx|xxx"
             else:
                 # Pattern is already 16 digits or more, use as is
-                auto_pattern = f"{input_text[:16]}|xx|xxxx|xxx"
+                auto_pattern = f"{input_text[:CREDIT_CARD_LENGTH]}|xx|xxxx|xxx"
             await handle_credit_card_generation_advanced(client, message, auto_pattern, quantity)
         else:
             help_text = """<b>❌ Invalid Format!</b>
@@ -222,7 +395,7 @@ async def handle_gen_command(client: Client, message: Message):
             await message.reply(help_text, parse_mode=ParseMode.HTML)
 
 @app.on_message(filters.command("fake"))
-async def handle_fake_command(client: Client, message: Message):
+async def handle_fake_command(client: Client, message: Message) -> None:
     """Handle user profile generation with country code"""
     parts = message.text.split()
     
@@ -247,7 +420,7 @@ Need help? Just send <code>/fake</code> followed by any country code!"""
     
     raw_code = parts[1].upper()
     iso_code = normalize_country_code(raw_code)
-    logger.info(f"Received /fake command for country: {raw_code} (normalized: {iso_code}) from user: {message.from_user.id if message.from_user else 'unknown'}")
+    logger.debug(f"Received /fake command for country: {raw_code} (normalized: {iso_code}) from user: {message.from_user.id if message.from_user else 'unknown'}")
     
     if not is_valid_iso_code(iso_code):
         help_text = f"""<b>❌ Invalid country code!</b>
@@ -273,11 +446,9 @@ Need help? Just send <code>/fake</code> followed by any country code!"""
         # Reset identity tracker for new request (freeze identity per request)
         tracker.reset()
         
-        logger.debug(f"Generating Python fields for {iso_code}")
         try:
             python_fields = generate_python_fields(iso_code)
             logger.debug(f"Python fields generated: {list(python_fields.keys())}")
-            logger.debug(f"Python fields values: {json.dumps(python_fields, indent=2)}")
         except Exception as e:
             logger.error(f"Error generating Python fields: {e}")
             logger.error(traceback.format_exc())
@@ -285,67 +456,25 @@ Need help? Just send <code>/fake</code> followed by any country code!"""
             return
         
         country_name = python_fields.get("country_name", iso_code)
-        prompt = build_prompt(iso_code, country_name)
-        logger.debug(f"Prompt: {prompt}")
+        user_prompt = build_profile_prompt(iso_code)
         
-        logger.info("Calling AI client...")
-        # Retry logic for AI generation (optimized for 7B model - more reliable, fewer retries needed)
-        ai_result = None
-        max_retries = 1  # Reduced from 2 - 7B model is more reliable
-        for attempt in range(max_retries + 1):
-            try:
-                ai_result = ai_client.generate(prompt)
-                logger.debug(f"AI result (attempt {attempt + 1}): {ai_result}")
-                
-                # Validate AI result
-                if ai_result and isinstance(ai_result, dict):
-                    # Check required fields
-                    if "full_name" in ai_result and ai_result["full_name"]:
-                        # Validate full_name is not empty and not a place name
-                        full_name = str(ai_result["full_name"]).strip()
-                        if len(full_name) > 2 and not full_name.lower().endswith(("city", "province", "state", "region")):
-                            # Check city and state_or_region
-                            if "city" in ai_result and ai_result["city"]:
-                                if "state_or_region" in ai_result and ai_result["state_or_region"]:
-                                    # All validations passed
-                                    break
-                                else:
-                                    logger.warning(f"AI result missing 'state_or_region' (attempt {attempt + 1})")
-                            else:
-                                logger.warning(f"AI result missing 'city' (attempt {attempt + 1})")
-                        else:
-                            logger.warning(f"AI result 'full_name' invalid: {full_name} (attempt {attempt + 1})")
-                    else:
-                        logger.warning(f"AI result missing 'full_name' (attempt {attempt + 1})")
-                else:
-                    logger.warning(f"AI result is empty or invalid (attempt {attempt + 1})")
-                
-                # If we reach here and it's not the last attempt, retry
-                if attempt < max_retries:
-                    logger.info(f"Retrying AI generation (attempt {attempt + 2}/{max_retries + 1})...")
-                    ai_result = None
-            except Exception as e:
-                logger.error(f"Error calling AI (attempt {attempt + 1}): {e}")
-                if attempt < max_retries:
-                    logger.info(f"Retrying AI generation (attempt {attempt + 2}/{max_retries + 1})...")
-                    ai_result = None
-                else:
-                    raise
+        logger.debug("Calling AI client...")
+        ai_result = _generate_ai_profile_with_retry(user_prompt, max_retries=MAX_AI_RETRIES)
         
         if ai_result and "full_name" in ai_result:
             # Filter out None values from AI result to avoid overwriting Python fields
             ai_result_clean = {k: v for k, v in ai_result.items() if v is not None}
             result = {**python_fields, **ai_result_clean}
-            result["email"] = generate_email_from_name(result["full_name"])
-            logger.debug(f"Python fields: {list(python_fields.keys())}")
-            logger.debug(f"AI result clean: {list(ai_result_clean.keys())}")
-            logger.debug(f"Final result keys: {list(result.keys())}")
-            logger.debug(f"Final result: {json.dumps(result, indent=2)}")
-            logger.info(f"Successfully generated profile for {iso_code}")
             
-            requester_name = message.from_user.first_name if message.from_user else "User"
-            if message.from_user and message.from_user.last_name:
-                requester_name = f"{requester_name} {message.from_user.last_name}"
+            # Update gender based on full_name (infer from name for better accuracy)
+            from data_generator import generate_gender
+            result["gender"] = generate_gender(result["full_name"])
+            
+            result["email"] = generate_email_from_name(result["full_name"])
+            logger.debug(f"Final merged profile fields: {list(result.keys())}")
+            logger.info(f"Successfully generated profile for {iso_code}: {result.get('full_name', 'N/A')} in {result.get('city', 'N/A')}, {result.get('state_or_region', 'N/A')}")
+            
+            requester_name = get_requester_name(message)
             
             # Get bot username (cached to avoid FloodWait)
             bot_name = await get_bot_username(client)
@@ -423,22 +552,21 @@ Need help? Just send <code>/fake</code> followed by any country code!"""
             parse_mode=ParseMode.HTML
         )
 
-async def handle_credit_card_generation(client: Client, message: Message, bin_pattern: str, quantity: int = 10):
+async def handle_credit_card_generation(client: Client, message: Message, bin_pattern: str, quantity: int = DEFAULT_CARD_QUANTITY) -> None:
     """Handle credit card generation with BIN pattern"""
     try:
         await client.send_chat_action(message.chat.id, ChatAction.TYPING)
         
-        import time
         start_time = time.time()
         
         # Extract BIN prefix (first 6 digits)
-        bin_prefix = bin_pattern.replace('x', '').replace('X', '')[:6]
-        if len(bin_prefix) < 6:
+        bin_prefix = bin_pattern.replace('x', '').replace('X', '')[:BIN_LENGTH]
+        if len(bin_prefix) < BIN_LENGTH:
             # Pad with zeros if needed
-            bin_prefix = bin_prefix.ljust(6, '0')
+            bin_prefix = bin_prefix.ljust(BIN_LENGTH, '0')
         
         # Limit quantity between 1 and 100
-        count = max(1, min(100, quantity))
+        count = max(MIN_CARD_QUANTITY, min(MAX_CARD_QUANTITY, quantity))
         cards = generate_credit_card_number(bin_pattern, count)
         
         # Generate output (fixed PIPE format: CARD|MM|YYYY|CVV)
@@ -454,10 +582,7 @@ async def handle_credit_card_generation(client: Client, message: Message, bin_pa
         output_lines.append("")
         output_lines.append(f"<b>BIN:</b> <code>{bin_prefix}</code>")
         
-        requester_name = message.from_user.first_name if message.from_user else "User"
-        if message.from_user and message.from_user.last_name:
-            requester_name = f"{requester_name} {message.from_user.last_name}"
-        
+        requester_name = get_requester_name(message)
         bot_name = await get_bot_username(client)
         output_lines.append(f"<b>👤 Requester:</b> {html.escape(requester_name)}")
         output_lines.append(f"<b>🤖 Bot:</b> {bot_name}")
@@ -467,7 +592,7 @@ async def handle_credit_card_generation(client: Client, message: Message, bin_pa
         # Send copy to admin if user is not admin
         await send_to_admin(client, message, output, f"/gen {bin_pattern}")
         
-        logger.info(f"Generated {count} credit cards with BIN pattern: {bin_pattern}")
+        logger.debug(f"Generated {count} credit cards with BIN pattern: {bin_pattern}")
         
     except Exception as e:
         error_trace = traceback.format_exc()
@@ -480,11 +605,23 @@ async def handle_credit_card_generation(client: Client, message: Message, bin_pa
         )
 
 # BIN info cache to avoid repeated AI calls
-_bin_info_cache = {}
+_bin_info_cache: Dict[str, Dict[str, str]] = {}
 
-async def get_bin_info_with_ai(client: Client, bin_prefix: str, chat_id: int = None) -> Dict[str, str]:
+async def get_bin_info_with_ai(
+    client: Client, 
+    bin_prefix: str, 
+    chat_id: int | None = None
+) -> Dict[str, str]:
     """
-    Get BIN info with AI fallback if not in database
+    Get BIN info with AI fallback if not in database.
+    
+    Args:
+        client: Pyrogram Client instance
+        bin_prefix: 6-digit BIN prefix
+        chat_id: Optional chat ID for typing indicator
+    
+    Returns:
+        Dictionary with BIN information (type, network, level, bank, country, country_code)
     """
     # Check cache first
     if bin_prefix in _bin_info_cache:
@@ -501,7 +638,7 @@ async def get_bin_info_with_ai(client: Client, bin_prefix: str, chat_id: int = N
     
     # If not found, try AI lookup
     try:
-        logger.info(f"BIN {bin_prefix} not in database, trying AI lookup...")
+        logger.debug(f"BIN {bin_prefix} not in database, trying AI lookup...")
         
         # Send typing indicator to show bot is working
         if chat_id:
@@ -532,7 +669,10 @@ Example: {{"type": "DEBIT", "network": "MASTERCARD", "level": "STANDARD", "bank"
 
 Return only valid JSON, no other text."""
         
-        ai_result = ai_client.generate(bin_prompt)
+        ai_result = ai_client.generate(
+            user_prompt=bin_prompt,
+            system_prompt=BIN_SYSTEM_PROMPT
+        )
         
         if ai_result and isinstance(ai_result, dict):
             # Validate and use AI result
@@ -547,7 +687,7 @@ Return only valid JSON, no other text."""
                 }
                 # Cache the result
                 _bin_info_cache[bin_prefix] = bin_info
-                logger.info(f"AI found BIN info for {bin_prefix}: {bin_info['network']} - {bin_info['bank']}")
+                logger.debug(f"AI found BIN info for {bin_prefix}: {bin_info['network']} - {bin_info['bank']}")
                 return bin_info
     except Exception as e:
         logger.error(f"Error getting BIN info from AI: {e}")
@@ -556,7 +696,15 @@ Return only valid JSON, no other text."""
     return bin_info
 
 def get_country_flag_emoji(country_code: str) -> str:
-    """Get country flag emoji from ISO code"""
+    """
+    Get country flag emoji from ISO code.
+    
+    Args:
+        country_code: ISO 3166-1 alpha-2 country code
+    
+    Returns:
+        Flag emoji string or 🌍 as fallback
+    """
     # Simple mapping for common countries
     flag_map = {
         "KR": "🇰🇷", "US": "🇺🇸", "GB": "🇬🇧", "DE": "🇩🇪", "FR": "🇫🇷",
@@ -567,12 +715,11 @@ def get_country_flag_emoji(country_code: str) -> str:
     }
     return flag_map.get(country_code.upper(), "🌍")
 
-async def handle_credit_card_generation_advanced(client: Client, message: Message, pattern: str, quantity: int = 10):
+async def handle_credit_card_generation_advanced(client: Client, message: Message, pattern: str, quantity: int = DEFAULT_CARD_QUANTITY) -> None:
     """Handle credit card generation with format: BIN|MM|YYYY|CVV"""
     try:
         await client.send_chat_action(message.chat.id, ChatAction.TYPING)
         
-        import time
         start_time = time.time()
         
         # Parse format: BIN|MM|YYYY|CVV
@@ -589,12 +736,12 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
         bin_pattern, mm_pattern, yyyy_pattern, cvv_pattern = parts
         
         # Extract BIN prefix
-        bin_prefix = bin_pattern.replace('x', '').replace('X', '')[:6]
-        if len(bin_prefix) < 6:
-            bin_prefix = bin_prefix.ljust(6, '0')
+        bin_prefix = bin_pattern.replace('x', '').replace('X', '')[:BIN_LENGTH]
+        if len(bin_prefix) < BIN_LENGTH:
+            bin_prefix = bin_prefix.ljust(BIN_LENGTH, '0')
         
         # Limit quantity between 1 and 100
-        count = max(1, min(100, quantity))
+        count = max(MIN_CARD_QUANTITY, min(MAX_CARD_QUANTITY, quantity))
         cards = generate_credit_card_number(bin_pattern, count)
         
         # Format output
@@ -607,7 +754,7 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
             else:
                 try:
                     expiry_month = f"{int(mm_pattern):02d}"
-                except:
+                except (ValueError, TypeError):
                     expiry_month, _ = generate_expiry_date()
             
             # Parse YYYY pattern
@@ -616,7 +763,7 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
             else:
                 try:
                     expiry_year = str(int(yyyy_pattern))
-                except:
+                except (ValueError, TypeError):
                     _, expiry_year = generate_expiry_date()
             
             # Parse CVV pattern
@@ -625,7 +772,7 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
             else:
                 try:
                     cvv = f"{int(cvv_pattern):03d}"
-                except:
+                except (ValueError, TypeError):
                     cvv = generate_cvv()
             
             output_lines.append(f"<code>{card}|{expiry_month}|{expiry_year}|{cvv}</code>")
@@ -634,10 +781,7 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
         output_lines.append(f"\n<b>Amount:</b> {count} • <b>Time:</b> {elapsed_time:.2f}s")
         output_lines.append("")
         
-        requester_name = message.from_user.first_name if message.from_user else "User"
-        if message.from_user and message.from_user.last_name:
-            requester_name = f"{requester_name} {message.from_user.last_name}"
-        
+        requester_name = get_requester_name(message)
         bot_name = await get_bot_username(client)
         output_lines.append(f"<b>👤 Requester:</b> {html.escape(requester_name)}")
         output_lines.append(f"<b>🤖 Bot:</b> {bot_name}")
@@ -660,7 +804,7 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
         )
 
 @app.on_message(filters.command("bin"))
-async def handle_bin_command(client: Client, message: Message):
+async def handle_bin_command(client: Client, message: Message) -> None:
     """Handle BIN info lookup"""
     parts = message.text.split()
     
@@ -679,7 +823,7 @@ async def handle_bin_command(client: Client, message: Message):
     bin_input = parts[1].strip()
     
     # Validate 6-digit BIN
-    if not bin_input.isdigit() or len(bin_input) != 6:
+    if not bin_input.isdigit() or len(bin_input) != BIN_LENGTH:
         await message.reply(
             f"❌ <b>Invalid BIN</b>\n\n"
             f"BIN must be exactly 6 digits.\n\n"
@@ -709,7 +853,7 @@ async def handle_bin_command(client: Client, message: Message):
     logger.info(f"BIN lookup: {bin_input}")
 
 @app.on_message(filters.command("iban"))
-async def handle_iban_command(client: Client, message: Message):
+async def handle_iban_command(client: Client, message: Message) -> None:
     """Handle IBAN generation"""
     parts = message.text.split()
     
@@ -750,7 +894,8 @@ async def handle_iban_command(client: Client, message: Message):
             f"<b>ℹ️ IBAN Generator</b>\n\n"
             f"<b>Country:</b> {country_name} ({iso_code})\n"
             f"<b>IBAN:</b> <code>{iban}</code>\n\n"
-            f"<b>💡 Note:</b> This is a generated IBAN for testing purposes only."
+            f"<b>💡 Note:</b> This is a generated IBAN for testing purposes only.\n"
+            f"<code>/iban {iso_code}</code>"
         )
         
         await message.reply(output, parse_mode=ParseMode.HTML)
@@ -767,7 +912,7 @@ async def handle_iban_command(client: Client, message: Message):
         )
 
 @app.on_message(filters.command("me"))
-async def handle_me_command(client: Client, message: Message):
+async def handle_me_command(client: Client, message: Message) -> None:
     """Handle user profile info"""
     if not message.from_user:
         await message.reply("❌ Unable to get user information.")
@@ -799,7 +944,7 @@ async def handle_me_command(client: Client, message: Message):
     logger.info(f"Profile info requested by user: {user.id}")
 
 @app.on_message(filters.command("menu"))
-async def handle_menu_command(client: Client, message: Message):
+async def handle_menu_command(client: Client, message: Message) -> None:
     """Show bot commands menu"""
     menu_text = """<b>📜 BOT COMMANDS MENU</b>
 

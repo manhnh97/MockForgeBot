@@ -1,12 +1,26 @@
-from typing import Dict, Any
+"""
+Formatter module for user profile display
+"""
 import html
+from typing import Dict, Any
+from config import config
 
-def escape(text) -> str:
+
+def escape(text: Any) -> str:
+    """Escape HTML special characters in text"""
     if text is None:
         return "N/A"
     return html.escape(str(text))
 
-def format_user_profile(data: Dict[str, Any], requester_name: str = "User", bot_name: str = "@ccmkay_bot") -> str:
+def format_user_profile(
+    data: Dict[str, Any], 
+    requester_name: str = "User", 
+    bot_name: str = None
+) -> str:
+    """Format user profile data into HTML message"""
+    if bot_name is None:
+        bot_name = config.DEFAULT_BOT_USERNAME
+    
     gender = data.get("gender") or ""
     gender_display = gender.capitalize() if gender else "N/A"
     
