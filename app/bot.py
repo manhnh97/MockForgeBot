@@ -14,6 +14,8 @@ import html
 import traceback
 import re
 import time
+import tempfile
+import os
 from typing import Dict, Any
 
 import httpx
@@ -42,7 +44,7 @@ logger = setup_logger()
 # Constants
 DEFAULT_CARD_QUANTITY = 10
 MIN_CARD_QUANTITY = 1
-MAX_CARD_QUANTITY = 100
+MAX_CARD_QUANTITY = 1000  # Increased to allow BIN export for large quantities
 CREDIT_CARD_LENGTH = 16
 BIN_LENGTH = 6
 MAX_BIN_LENGTH = 15
@@ -324,15 +326,18 @@ async def handle_gen_command(client: Client, message: Message) -> None:
 <b>Examples:</b>
 • <code>/gen 415231</code> - BIN (default: 10 cards)
 • <code>/gen 415231 20</code> - BIN with quantity (20 cards)
-• <code>/gen 412236</code> - 6-digit BIN (auto-generates 10 digits)
-• <code>/gen 6258142602 5</code> - 10-digit BIN (5 cards)
+• <code>/gen 415231,412236,625814</code> - Multiple BINs (comma-separated)
+• <code>/gen 415231,412236 50</code> - Multiple BINs with quantity
 • <code>/gen 412236xxxx|xx|2025|xxx 15</code> - Full format with quantity
+• <code>/gen 415231 100</code> - Export BINs to text file (quantity >= 100)
 
 <b>💡 Tips:</b>
 • Just enter BIN (6-15 digits), bot auto-generates remaining digits
-• Add quantity (1-100) after BIN to specify number of cards
+• Add quantity (1-1000) after BIN to specify number of cards
+• Use comma to separate multiple BINs: <code>/gen 415231,412236,625814</code>
 • Or use full format: <code>BIN|MM|YYYY|CVV [quantity]</code>
-• Use <code>xx</code> or <code>xxxx</code> for random values"""
+• Use <code>xx</code> or <code>xxxx</code> for random values
+• <b>Note:</b> If quantity >= 100, only BINs (first 6 digits) will be exported to a text file"""
         await message.reply(help_text, parse_mode=ParseMode.HTML)
         return
     
@@ -343,10 +348,18 @@ async def handle_gen_command(client: Client, message: Message) -> None:
     if len(parts) >= 3:
         try:
             quantity = int(parts[2])
-            # Limit quantity between 1 and 100
+            # Limit quantity between 1 and MAX_CARD_QUANTITY
             quantity = max(MIN_CARD_QUANTITY, min(MAX_CARD_QUANTITY, quantity))
         except ValueError:
             quantity = DEFAULT_CARD_QUANTITY
+    
+    # Check for multiple BINs separated by comma
+    if ',' in input_text and '|' not in input_text:
+        # Split by comma and process each BIN
+        bin_list = [bin_str.strip() for bin_str in input_text.split(',')]
+        if len(bin_list) > 1:
+            await handle_multiple_bins(client, message, bin_list, quantity)
+            return
     
     # Check if it's just a BIN (digits only, 6-15 digits)
     if is_bin_only(input_text):
@@ -400,22 +413,14 @@ async def handle_fake_command(client: Client, message: Message) -> None:
     parts = message.text.split()
     
     if len(parts) < 2:
-        help_text = """<b>📋 User Profile Generator</b>
-
-<code>/fake &lt;ISO_COUNTRY_CODE&gt;</code>
-
-<b>Examples:</b>
-• <code>/fake US</code> - United States
-• <code>/fake GB</code> - United Kingdom
-• <code>/fake DE</code> - Germany
-• <code>/fake FR</code> - France
-• <code>/fake VN</code> - Vietnam
-• <code>/fake JP</code> - Japan
-
-<b>💡 Tip:</b> Use ISO 3166-1 alpha-2 country codes (2 letters)
-
-Need help? Just send <code>/fake</code> followed by any country code!"""
-        await message.reply(help_text, parse_mode=ParseMode.HTML)
+        help_text = ("<b>📋 User Profile Generator</b>\n\n"
+          "<code>/fake &lt;ISO_COUNTRY_CODE&gt;</code>\n"
+          "<b>Examples:</b>\n"
+          "• <code>/fake US</code> - United States\n"
+          "• <code>/fake FR</code> - France\n"
+          "• <code>/fake JP</code> - Japan\n"
+          "<b>💡 Tip:</b> Use 2-letter country codes")
+        await message.reply(help_text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
         return
     
     raw_code = parts[1].upper()
@@ -552,6 +557,120 @@ Need help? Just send <code>/fake</code> followed by any country code!"""
             parse_mode=ParseMode.HTML
         )
 
+async def handle_multiple_bins(client: Client, message: Message, bin_list: list[str], quantity: int = DEFAULT_CARD_QUANTITY) -> None:
+    """Handle credit card generation for multiple BINs"""
+    try:
+        await client.send_chat_action(message.chat.id, ChatAction.TYPING)
+        
+        start_time = time.time()
+        
+        # Limit quantity between 1 and MAX_CARD_QUANTITY
+        count = max(MIN_CARD_QUANTITY, min(MAX_CARD_QUANTITY, quantity))
+        
+        all_cards = []
+        all_bins = []
+        valid_bins = []
+        
+        for bin_input in bin_list:
+            # Skip invalid BINs
+            if not bin_input or not bin_input.replace('x', '').replace('X', '').isdigit():
+                continue
+            
+            # Check if it's a valid BIN pattern
+            if is_bin_only(bin_input) or is_credit_card_pattern(bin_input):
+                # Calculate how many digits needed to make 16 digits total
+                if is_bin_only(bin_input):
+                    digits_needed = CREDIT_CARD_LENGTH - len(bin_input)
+                    if digits_needed > 0:
+                        bin_pattern = f"{bin_input}{'x' * digits_needed}"
+                    else:
+                        bin_pattern = bin_input[:CREDIT_CARD_LENGTH]
+                else:
+                    # BIN pattern with x's
+                    fixed_digits = len(bin_input.replace('x', '').replace('X', ''))
+                    x_needed = CREDIT_CARD_LENGTH - len(bin_input)
+                    if x_needed > 0:
+                        bin_pattern = f"{bin_input}{'x' * x_needed}"
+                    else:
+                        bin_pattern = bin_input[:CREDIT_CARD_LENGTH]
+                
+                # Generate cards for this BIN
+                cards = generate_credit_card_number(bin_pattern, count)
+                all_cards.extend(cards)
+                
+                # Extract BIN prefix
+                bin_prefix = bin_pattern.replace('x', '').replace('X', '')[:BIN_LENGTH]
+                if len(bin_prefix) < BIN_LENGTH:
+                    bin_prefix = bin_prefix.ljust(BIN_LENGTH, '0')
+                valid_bins.append(bin_prefix)
+                all_bins.extend([card[:BIN_LENGTH] for card in cards])
+        
+        if not all_cards:
+            await message.reply(
+                "❌ <b>Error</b>\n\n"
+                "No valid BINs found. Please check your input format.",
+                parse_mode=ParseMode.HTML
+            )
+            return
+        
+        # If quantity >= 100, export only BINs to text file
+        if count >= 100:
+            # Create temporary file
+            with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False, encoding='utf-8') as f:
+                filename = f.name
+                # Write BINs, one per line
+                f.write('\n'.join(all_bins))
+            
+            try:
+                elapsed_time = time.time() - start_time
+                bins_str = ', '.join(valid_bins)
+                await message.reply_document(
+                    document=filename,
+                    caption=f"🎲 <b>Generated {len(all_bins)} BINs</b>\n\n<b>Time:</b> {elapsed_time:.2f}s\n<b>BINs:</b> <code>{bins_str}</code>\n<b>Quantity per BIN:</b> {count}",
+                    parse_mode=ParseMode.HTML
+                )
+                logger.info(f"Exported {len(all_bins)} BINs from {len(valid_bins)} BIN prefixes")
+            finally:
+                # Clean up temporary file
+                try:
+                    os.unlink(filename)
+                except Exception as e:
+                    logger.warning(f"Failed to delete temp file {filename}: {e}")
+            return
+        
+        # Format output for quantities < 100
+        output_lines = [f"🎲 <b>Generate Credit Cards</b> ({len(valid_bins)} BINs)\n"]
+        
+        for card in all_cards:
+            expiry_month, expiry_year = generate_expiry_date()
+            cvv = generate_cvv()
+            output_lines.append(f"<code>{card}|{expiry_month}|{expiry_year}|{cvv}</code>")
+        
+        elapsed_time = time.time() - start_time
+        output_lines.append(f"\n<b>Total Cards:</b> {len(all_cards)} • <b>BINs:</b> {len(valid_bins)} • <b>Time:</b> {elapsed_time:.2f}s")
+        output_lines.append("")
+        
+        requester_name = get_requester_name(message)
+        bot_name = await get_bot_username(client)
+        output_lines.append(f"<b>👤 Requester:</b> {html.escape(requester_name)}")
+        output_lines.append(f"<b>🤖 Bot:</b> {bot_name}")
+        
+        output = "\n".join(output_lines)
+        await message.reply(output, parse_mode=ParseMode.HTML)
+        # Send copy to admin if user is not admin
+        await send_to_admin(client, message, output, f"/gen {','.join(bin_list)}")
+        
+        logger.info(f"Generated {len(all_cards)} credit cards from {len(valid_bins)} BINs")
+        
+    except Exception as e:
+        error_trace = traceback.format_exc()
+        logger.error(f"Error generating credit cards for multiple BINs: {str(e)}\n{error_trace}")
+        await message.reply(
+            f"❌ <b>Error</b>\n\n"
+            f"Failed to generate credit cards: {str(e)}",
+            parse_mode=ParseMode.HTML
+        )
+
 async def handle_credit_card_generation(client: Client, message: Message, bin_pattern: str, quantity: int = DEFAULT_CARD_QUANTITY) -> None:
     """Handle credit card generation with BIN pattern"""
     try:
@@ -565,7 +684,7 @@ async def handle_credit_card_generation(client: Client, message: Message, bin_pa
             # Pad with zeros if needed
             bin_prefix = bin_prefix.ljust(BIN_LENGTH, '0')
         
-        # Limit quantity between 1 and 100
+        # Limit quantity between 1 and MAX_CARD_QUANTITY
         count = max(MIN_CARD_QUANTITY, min(MAX_CARD_QUANTITY, quantity))
         cards = generate_credit_card_number(bin_pattern, count)
         
@@ -740,11 +859,38 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
         if len(bin_prefix) < BIN_LENGTH:
             bin_prefix = bin_prefix.ljust(BIN_LENGTH, '0')
         
-        # Limit quantity between 1 and 100
+        # Limit quantity between 1 and MAX_CARD_QUANTITY
         count = max(MIN_CARD_QUANTITY, min(MAX_CARD_QUANTITY, quantity))
         cards = generate_credit_card_number(bin_pattern, count)
         
-        # Format output
+        # If quantity >= 100, export only BINs to text file
+        if count >= 100:
+            # Extract BINs (first 6 digits) from each card
+            bins = [card[:BIN_LENGTH] for card in cards]
+            
+            # Create temporary file
+            with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False, encoding='utf-8') as f:
+                filename = f.name
+                # Write BINs, one per line
+                f.write('\n'.join(bins))
+            
+            try:
+                elapsed_time = time.time() - start_time
+                await message.reply_document(
+                    document=filename,
+                    caption=f"🎲 <b>Generated {count} BINs</b>\n\n<b>Time:</b> {elapsed_time:.2f}s\n<b>BIN Prefix:</b> <code>{bin_prefix}</code>",
+                    parse_mode=ParseMode.HTML
+                )
+                logger.info(f"Exported {count} BINs to file for pattern: {pattern}")
+            finally:
+                # Clean up temporary file
+                try:
+                    os.unlink(filename)
+                except Exception as e:
+                    logger.warning(f"Failed to delete temp file {filename}: {e}")
+            return
+        
+        # Format output for quantities < 100
         output_lines = ["🎲 <b>Generate Credit Cards</b>\n"]
         
         for card in cards:
@@ -858,17 +1004,13 @@ async def handle_iban_command(client: Client, message: Message) -> None:
     parts = message.text.split()
     
     if len(parts) < 2:
-        help_text = """<b>ℹ️ IBAN Generator</b>
-
-<code>/iban COUNTRY_CODE</code>
-
-<b>Examples:</b>
-• <code>/iban de</code> - Germany
-• <code>/iban gb</code> - United Kingdom
-• <code>/iban fr</code> - France
-• <code>/iban us</code> - United States
-
-<b>💡 Tip:</b> Use ISO 3166-1 alpha-2 country codes (2 letters)"""
+        help_text = ("<b>ℹ️ IBAN Generator</b>\n\n"
+          "<code>/iban &lt;ISO_COUNTRY_CODE&gt;</code>\n\n"
+          "<b>Examples:</b>\n"
+          "• <code>/iban DE</code> - Germany\n"
+          "• <code>/iban GB</code> - United Kingdom\n"
+          "• <code>/iban JP</code> - Japan\n"
+          "<b>💡 Tip:</b> Use 2-letter country codes")
         await message.reply(help_text, parse_mode=ParseMode.HTML)
         return
     
@@ -894,8 +1036,7 @@ async def handle_iban_command(client: Client, message: Message) -> None:
             f"<b>ℹ️ IBAN Generator</b>\n\n"
             f"<b>Country:</b> {country_name} ({iso_code})\n"
             f"<b>IBAN:</b> <code>{iban}</code>\n\n"
-            f"<b>💡 Note:</b> This is a generated IBAN for testing purposes only.\n"
-            f"<code>/iban {iso_code}</code>"
+            f"<b>💡 Note:</b> This is a generated IBAN for testing purposes only."
         )
         
         await message.reply(output, parse_mode=ParseMode.HTML)

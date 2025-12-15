@@ -36,10 +36,9 @@ def rand_digits(n: int) -> str:
 def phone_vn() -> str:
     """
     Generate Vietnam mobile phone number.
-    Format: +84 9x xxx xxxx
+    Format: +84 xxx xxx xxx
     """
-    prefix = random.choice(["3", "5", "7", "8", "9"])
-    return f"+84 {prefix}{random.randint(0,9)} {rand_digits(3)} {rand_digits(4)}"
+    return f"+84 {rand_digits(3)} {rand_digits(3)} {rand_digits(3)}"
 
 
 def phone_us_ca(code: str) -> str:
