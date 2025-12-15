@@ -16,6 +16,7 @@ import re
 import time
 import tempfile
 import os
+import datetime
 from typing import Dict, Any
 
 import httpx
@@ -570,6 +571,7 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
         all_cards = []
         all_bins = []
         valid_bins = []
+        bin_data = []  # Store (bin_prefix, cards, bins) for each BIN
         
         for bin_input in bin_list:
             # Skip invalid BINs
@@ -602,8 +604,12 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
                 bin_prefix = bin_pattern.replace('x', '').replace('X', '')[:BIN_LENGTH]
                 if len(bin_prefix) < BIN_LENGTH:
                     bin_prefix = bin_prefix.ljust(BIN_LENGTH, '0')
+                
+                # Extract BINs from cards for this BIN
+                bins_for_this = [card[:BIN_LENGTH] for card in cards]
+                bin_data.append((bin_prefix, cards, bins_for_this))
                 valid_bins.append(bin_prefix)
-                all_bins.extend([card[:BIN_LENGTH] for card in cards])
+                all_bins.extend(bins_for_this)
         
         if not all_cards:
             await message.reply(
@@ -613,29 +619,38 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
             )
             return
         
-        # If quantity >= 100, export only BINs to text file
+        # If quantity >= 100, export only BINs to text file (one file per BIN)
         if count >= 100:
-            # Create temporary file
-            with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False, encoding='utf-8') as f:
-                filename = f.name
-                # Write BINs, one per line
-                f.write('\n'.join(all_bins))
+            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            elapsed_time = time.time() - start_time
+            files_created = []
             
+            # Create a separate file for each BIN
+            for bin_prefix, cards, bins_for_this in bin_data:
+                filename = os.path.join(tempfile.gettempdir(), f"bin_{bin_prefix}_{timestamp}.txt")
+                
+                with open(filename, 'w', encoding='utf-8') as f:
+                    # Write BINs, one per line
+                    f.write('\n'.join(bins_for_this))
+                
+                files_created.append((filename, bin_prefix, len(bins_for_this)))
+            
+            # Send each file separately
             try:
-                elapsed_time = time.time() - start_time
-                bins_str = ', '.join(valid_bins)
-                await message.reply_document(
-                    document=filename,
-                    caption=f"🎲 <b>Generated {len(all_bins)} BINs</b>\n\n<b>Time:</b> {elapsed_time:.2f}s\n<b>BINs:</b> <code>{bins_str}</code>\n<b>Quantity per BIN:</b> {count}",
-                    parse_mode=ParseMode.HTML
-                )
-                logger.info(f"Exported {len(all_bins)} BINs from {len(valid_bins)} BIN prefixes")
+                for filename, bin_prefix, bin_count in files_created:
+                    await message.reply_document(
+                        document=filename,
+                        caption=f"🎲 <b>Generated {bin_count} BINs</b>\n\n<b>BIN:</b> <code>{bin_prefix}</code>\n<b>Time:</b> {elapsed_time:.2f}s",
+                        parse_mode=ParseMode.HTML
+                    )
+                logger.info(f"Exported {len(all_bins)} BINs in {len(files_created)} files from {len(valid_bins)} BIN prefixes")
             finally:
-                # Clean up temporary file
-                try:
-                    os.unlink(filename)
-                except Exception as e:
-                    logger.warning(f"Failed to delete temp file {filename}: {e}")
+                # Clean up all temporary files
+                for filename, _, _ in files_created:
+                    try:
+                        os.unlink(filename)
+                    except Exception as e:
+                        logger.warning(f"Failed to delete temp file {filename}: {e}")
             return
         
         # Format output for quantities < 100
@@ -868,9 +883,11 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
             # Extract BINs (first 6 digits) from each card
             bins = [card[:BIN_LENGTH] for card in cards]
             
-            # Create temporary file
-            with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False, encoding='utf-8') as f:
-                filename = f.name
+            # Create temporary file with descriptive name
+            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            filename = os.path.join(tempfile.gettempdir(), f"bin_{bin_prefix}_{timestamp}.txt")
+            
+            with open(filename, 'w', encoding='utf-8') as f:
                 # Write BINs, one per line
                 f.write('\n'.join(bins))
             
