@@ -1202,26 +1202,19 @@ async def handle_menu_command(client: Client, message: Message) -> None:
     """Show bot commands menu"""
     menu_text = f"""<b>📜 Quick Menu</b>
 
-<b>💳 BIN</b>
-• <code>/bin 412236</code> → bank + network
+<b>💳 BIN</b> → <code>/bin 412236</code> (bank, network)
 
-<b>🔐 Cards</b>
-• <code>/gen 415231 [qty]</code>
-• <code>/gen BIN|MM|YYYY|CVV [qty]</code>
+<b>🔐 Cards (test)</b> → <code>/gen 415231 10</code>
 
-<b>🏦 IBAN</b>
-• <code>/iban DE</code> • <code>/iban DE,NL</code> • <code>/iban DE 5</code>
+<b>🏦 IBAN (test)</b> → <code>/iban DE</code> | <code>/iban DE,NL</code> | <code>/iban DE 5</code>
 
-<b>📍 Fake Profile</b>
-• <code>/fake US</code> • <code>/fake FR</code> • <code>/fake VN</code>
+<b>📍 Fake profile</b> → <code>/fake US</code> | <code>/fake FR</code> | <code>/fake VN</code>
 
-<b>🌍 Country</b>
-• <code>/country US</code> or <code>/country United States</code>
+<b>🌍 Country</b> → <code>/country US</code>
 
-<b>👤 Me</b>
-• <code>/me</code>
+<b>👤 Me</b> → <code>/me</code>
 
-<i>Qty 1–{MAX_CARD_QUANTITY}. Exports when ≥{EXPORT_THRESHOLD}.</i>"""
+<i>Qty: 1–{MAX_CARD_QUANTITY} • Export ≥{EXPORT_THRESHOLD}</i>"""
     
     await message.reply(menu_text, parse_mode=ParseMode.HTML)
     logger.info("Menu requested")
