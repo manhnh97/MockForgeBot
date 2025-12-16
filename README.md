@@ -136,6 +136,8 @@ Generate an IBAN for the specified country.
 
 **Example:**
 - `/iban DE` - Generate German IBAN
+- `/iban NL` - Generate Netherlands IBAN
+- `/iban GB` - Generate UK IBAN
 
 #### `/me`
 Show your Telegram profile information.

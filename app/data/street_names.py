@@ -99,6 +99,7 @@ STREET_NAMES = {
     "DZ": ["Rue Didouche Mourad", "Boulevard Che Guevara", "Rue Larbi Ben M'hidi", "Avenue de l'ANL", "Rue de la Liberté", "Boulevard Zirout Youcef", "Rue Ahmed Zabana", "Avenue Pasteur"],
     "CI": ["Boulevard de la République", "Avenue Franchet d'Esperey", "Rue du Commerce", "Boulevard de Gaulle", "Avenue Nangui Abrogoua", "Rue des Jardins", "Boulevard de la Paix", "Avenue Jean-Paul II"],
     "UA": ["вулиця Хрещатик", "проспект Перемоги", "вулиця Банкова", "проспект Науки", "вулиця Незалежності", "проспект Шевченка", "вулиця Саксаганського", "проспект Миру"],
+    "GE": ["Rustaveli Avenue", "Agmashenebeli Avenue", "Chavchavadze Avenue", "Akhmeteli Street", "Tabukashvili Street", "Leselidze Street", "Abashidze Street", "Melikishvili Street"],
 }
 
 

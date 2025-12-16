@@ -86,6 +86,12 @@ def phone_kr() -> str:
     return f"+82 10-{rand_digits(4)}-{rand_digits(4)}"
 
 
+def phone_ge() -> str:
+    """
+    Georgia mobile: +995 5xx xx xx xx
+    """
+    return f"+995 5{random.randint(0,9)} {rand_digits(2)} {rand_digits(2)} {rand_digits(2)}"
+
 def phone_cn() -> str:
     # China mobile: +86 13x / 15x / 18x
     prefix = random.choice(["13", "15", "18"])
@@ -138,6 +144,7 @@ PHONE_GENERATORS: dict[str, Callable[[], str]] = {
     "FR": phone_fr,
     "JP": phone_jp,
     "KR": phone_kr,
+    "GE": phone_ge,
     "CN": phone_cn,
     "SG": phone_sg,
     "TH": phone_th,

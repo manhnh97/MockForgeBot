@@ -40,7 +40,7 @@ _COUNTRIES_4DIGIT = [
     "AU", "PH", "AF", "AL", "AM", "AO", "AW", "CI", "MD", "MK", "NO",
     "DK", "CH", "AT", "BE", "LU", "CY", "BD", "LA", "MO", "LB", "TN",
     "ET", "BI", "DJ", "ER", "MZ", "CV", "GW", "LR", "TG", "BJ", "NE",
-    "GM", "PY", "BO", "VE", "FJ", "TV", "HT", "NZ"
+    "GM", "PY", "BO", "VE", "FJ", "TV", "HT", "NZ", "GE"
 ]
 
 _COUNTRIES_6DIGIT = [

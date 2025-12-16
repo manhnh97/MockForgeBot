@@ -5,9 +5,16 @@ import random
 import string
 import unicodedata
 from datetime import datetime, timedelta
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 
 import pycountry
+try:
+    import phonenumbers
+    from phonenumbers import NumberParseException, PhoneNumberFormat
+except ImportError:
+    phonenumbers = None
+    NumberParseException = None
+    PhoneNumberFormat = None
 
 from identity_tracker import tracker
 from data.street_names import get_street_names
@@ -27,6 +34,89 @@ def get_country_name(iso_code: str) -> str:
     assert country_name is not None, f"Invalid ISO code: {iso_code}"
     return country_name
 
+# =========================
+# Phone Number Validation (phonenumbers)
+# =========================
+
+def validate_phone_number(phone: str, iso_code: Optional[str] = None) -> bool:
+    """
+    Validate phone number using phonenumbers library.
+    
+    Args:
+        phone: Phone number string
+        iso_code: Optional ISO country code for validation context
+    
+    Returns:
+        True if valid, False otherwise
+    """
+    if phonenumbers is None:
+        return False
+    
+    try:
+        # Parse phone number
+        if iso_code:
+            parsed = phonenumbers.parse(phone, iso_code.upper())
+        else:
+            parsed = phonenumbers.parse(phone, None)
+        
+        # Check if valid
+        return phonenumbers.is_valid_number(parsed)
+    except (NumberParseException, Exception):
+        return False
+
+def format_phone_number(phone: str, iso_code: Optional[str] = None, 
+                       format_type: Optional[Any] = None) -> Optional[str]:
+    """
+    Format phone number using phonenumbers library.
+    
+    Args:
+        phone: Phone number string
+        iso_code: Optional ISO country code for parsing context
+        format_type: Format type (INTERNATIONAL, NATIONAL, E164, etc.)
+                     Defaults to INTERNATIONAL if not specified
+    
+    Returns:
+        Formatted phone number string, or None if parsing fails
+    """
+    if phonenumbers is None or PhoneNumberFormat is None:
+        return None
+    
+    try:
+        # Use INTERNATIONAL format as default
+        if format_type is None:
+            format_type = PhoneNumberFormat.INTERNATIONAL
+        
+        # Parse phone number
+        if iso_code:
+            parsed = phonenumbers.parse(phone, iso_code.upper())
+        else:
+            parsed = phonenumbers.parse(phone, None)
+        
+        # Format according to requested format
+        return phonenumbers.format_number(parsed, format_type)
+    except (NumberParseException, Exception):
+        return None
+
+def get_phone_country_code(phone: str) -> Optional[str]:
+    """
+    Get country code from phone number using phonenumbers library.
+    
+    Args:
+        phone: Phone number string
+    
+    Returns:
+        ISO country code (2 letters), or None if cannot determine
+    """
+    if phonenumbers is None:
+        return None
+    
+    try:
+        parsed = phonenumbers.parse(phone, None)
+        region = phonenumbers.region_code_for_number(parsed)
+        return region if region else None
+    except (NumberParseException, Exception):
+        return None
+
 def infer_gender_from_name(full_name: str) -> str:
     """
     Infer gender from name using common patterns
@@ -40,7 +130,7 @@ def infer_gender_from_name(full_name: str) -> str:
     
     # Common female name patterns (first names)
     female_first_names = [
-        'emily', 'sophie', 'sarah', 'marie', 'maria', 'maría', 'anna', 'ana',
+        'emily', 'emma', 'sophie', 'sarah', 'marie', 'maria', 'maría', 'anna', 'ana',
         'sanne', 'giulia', 'sofía', 'fatima', 'sunita', 'lim', 'ling', 'mei',
         'hong', 'thu', 'lan', 'mai', 'ngoc', 'hoa', 'yen', 'linh', 'ha',
         'yuki', 'sakura', 'akiko', 'yumi', 'naomi', 'mei', 'hana',
@@ -50,6 +140,7 @@ def infer_gender_from_name(full_name: str) -> str:
     
     # Common male name patterns (first names)
     male_first_names = [
+        'arun', 'arjun',
         'johannes', 'erik', 'james', 'john', 'michael', 'david', 'robert',
         'william', 'richard', 'thomas', 'christopher', 'daniel', 'matthew',
         'anthony', 'mark', 'donald', 'paul', 'steven', 'andrew', 'joshua',
@@ -159,12 +250,27 @@ def get_country_calling_code(iso_code: str) -> str:
     """Get country calling code from ISO 3166-1 alpha-2 code"""
     return COUNTRY_CALLING_CODES.get(iso_code.upper(), None)
 
-def generate_phone(iso_code: str) -> str:
-    """Generate phone number using country-specific format templates (no Faker)"""
+def generate_phone(iso_code: str, format_output: bool = False) -> str:
+    """
+    Generate phone number using country-specific format templates (no Faker)
+    
+    Args:
+        iso_code: ISO 3166-1 alpha-2 country code
+        format_output: If True, format phone number using phonenumbers library (default: False)
+    
+    Returns:
+        Phone number string (formatted if format_output=True and library available)
+    """
     iso_code = iso_code.upper()
     
     # Use phone format from data file
     phone = get_phone_number(iso_code)
+    
+    # Optionally format using phonenumbers library
+    if format_output and phonenumbers is not None:
+        formatted = format_phone_number(phone, iso_code)
+        if formatted:
+            return formatted
     
     return phone
 
@@ -192,69 +298,7 @@ def generate_postal_code(iso_code: str) -> str:
     iso_code = iso_code.upper()
     return get_postal_code(iso_code)
 
-def calculate_iban_check_digits(iso_code: str, bban: str) -> str:
-    """
-    Calculate IBAN check digits using MOD-97 algorithm (ISO 13616)
-    
-    Algorithm:
-    1. Rearrange: Move first 4 chars (CCKK) to end → BBBB...BBBBCC00
-    2. Replace letters with numbers (A=10, B=11, ..., Z=35)
-    3. Calculate MOD 97
-    4. Check digits = 98 - (MOD 97 result)
-    
-    Args:
-        iso_code: 2-letter country code (e.g., "GB", "DE")
-        bban: Basic Bank Account Number (numeric string)
-    
-    Returns:
-        2-digit check digits string (e.g., "82")
-    """
-    # Step 1: Rearrange - move country code to end with "00" placeholder
-    rearranged = bban + iso_code + "00"
-    
-    # Step 2: Replace letters with numbers (A=10, B=11, ..., Z=35)
-    numeric_string = ""
-    for char in rearranged:
-        if char.isalpha():
-            # Convert letter to number: A=10, B=11, ..., Z=35
-            numeric_string += str(ord(char.upper()) - ord('A') + 10)
-        else:
-            numeric_string += char
-    
-    # Step 3: Calculate MOD 97
-    # Use big integer to handle large numbers
-    remainder = int(numeric_string) % 97
-    
-    # Step 4: Check digits = 98 - remainder (formatted as 2 digits with leading zero if needed)
-    check_digits = 98 - remainder
-    return f"{check_digits:02d}"
-
-def generate_iban(iso_code: str) -> str:
-    """
-    Generate a valid IBAN using MOD-97 algorithm
-    Format: CCKK BBBB BBBB BBBB BBBB BBBB
-    
-    Note: Real IBAN lengths vary by country (15-34 chars), but we use standard 24-char format
-    for simplicity. The check digits are calculated correctly using MOD-97.
-    """
-    iso_code = iso_code.upper()
-    
-    # Generate random BBAN (Basic Bank Account Number)
-    # Standard length: 20 digits (most countries use 18-30 chars total)
-    bban = "".join([str(random.randint(0, 9)) for _ in range(20)])
-    
-    # Calculate valid check digits using MOD-97
-    check_digits = calculate_iban_check_digits(iso_code, bban)
-    
-    # Construct IBAN: CCKKBBBBBBBBBBBBBBBBBBBB
-    iban = f"{iso_code}{check_digits}{bban}"
-    
-    # Format with spaces for readability (every 4 characters)
-    # Format: CCCC BBBB BBBB BBBB BBBB BBBB BBBB
-    formatted_parts = [iban[i:i+4] for i in range(0, len(iban), 4)]
-    formatted_iban = " ".join(formatted_parts)
-    
-    return formatted_iban
+# All IBAN-related code has been removed
 
 def generate_random_string(length: int) -> str:
     """Generate a random string of lowercase letters and numbers"""
@@ -450,6 +494,5 @@ def generate_python_fields(iso_code: str) -> Dict[str, Any]:
         "phone": generate_phone(iso_code),
         "street_address": generate_street_address(iso_code),
         "postal_code": generate_postal_code(iso_code),
-        "iban": generate_iban(iso_code),
     }
 

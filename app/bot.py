@@ -5,21 +5,21 @@ This module handles all Telegram bot commands including:
 - /fake: Generate fake user profiles
 - /gen: Generate credit card numbers
 - /bin: Look up BIN information
-- /iban: Generate IBANs
+- /country: Look up country ISO codes by name or country by ISO code
 - /me: Show user profile
 - /menu: Show command menu
 """
-import json
 import html
 import traceback
 import re
 import time
 import tempfile
 import os
-import datetime
+from datetime import datetime
 from typing import Dict, Any
 
 import httpx
+import pycountry
 from pyrogram import Client, filters
 from pyrogram.types import Message
 from pyrogram.enums import ParseMode, ChatAction
@@ -36,6 +36,12 @@ from data_generator import (
     get_bin_info
 )
 from identity_tracker import tracker
+from iban_service import IBANGenerationError, generate_iban
+from utils.country import (
+    get_country_flag_emoji,
+    is_valid_iso_code,
+    normalize_country_code,
+)
 from formatter import format_user_profile
 from logger_config import setup_logger
 from config import config
@@ -51,6 +57,9 @@ BIN_LENGTH = 6
 MAX_BIN_LENGTH = 15
 MAX_EMAIL_GENERATION_ATTEMPTS = 10
 MAX_AI_RETRIES = 1
+EXPORT_THRESHOLD = 100  # Export to file if quantity >= this value
+MAX_COUNTRY_SEARCH_RESULTS = 20  # Maximum number of country search results to display
+CREDIT_CARD_PATTERN = re.compile(r'^[0-9xX]+$')
 
 # Validate configuration
 if not config.validate():
@@ -255,38 +264,6 @@ async def get_bot_username(client: Client) -> str:
     finally:
         _username_lock = False
 
-# Common country code aliases (non-standard but frequently used)
-COUNTRY_CODE_ALIASES = {
-    "UK": "GB",  # United Kingdom
-    "EN": "GB",  # England -> GB
-    "SU": "RU",  # Soviet Union -> Russia
-}
-
-def normalize_country_code(code: str) -> str:
-    """
-    Normalize country code, handling aliases.
-    
-    Args:
-        code: Country code string (e.g., "UK", "EN")
-    
-    Returns:
-        Normalized ISO country code (e.g., "GB" for "UK")
-    """
-    code_upper = code.upper()
-    return COUNTRY_CODE_ALIASES.get(code_upper, code_upper)
-
-def is_valid_iso_code(code: str) -> bool:
-    """
-    Check if a string is a valid ISO 3166-1 alpha-2 country code.
-    
-    Args:
-        code: Country code string to validate
-    
-    Returns:
-        True if valid ISO code (2 letters), False otherwise
-    """
-    return len(code) == 2 and code.isalpha()
-
 def is_credit_card_pattern(text: str) -> bool:
     """
     Check if input is a credit card BIN pattern (contains digits and x's).
@@ -298,8 +275,7 @@ def is_credit_card_pattern(text: str) -> bool:
         True if text matches credit card pattern format, False otherwise
     """
     # Pattern: digits and x's, at least 6 characters
-    pattern = re.compile(r'^[0-9xX]+$')
-    return bool(pattern.match(text)) and len(text) >= BIN_LENGTH and ('x' in text.lower())
+    return bool(CREDIT_CARD_PATTERN.match(text)) and len(text) >= BIN_LENGTH and ('x' in text.lower())
 
 def is_bin_only(text: str) -> bool:
     """
@@ -330,7 +306,7 @@ async def handle_gen_command(client: Client, message: Message) -> None:
 • <code>/gen 415231,412236,625814</code> - Multiple BINs (comma-separated)
 • <code>/gen 415231,412236 50</code> - Multiple BINs with quantity
 • <code>/gen 412236xxxx|xx|2025|xxx 15</code> - Full format with quantity
-• <code>/gen 415231 100</code> - Export BINs to text file (quantity >= 100)
+• <code>/gen 415231 {EXPORT_THRESHOLD}</code> - Export BINs to text file (quantity >= {EXPORT_THRESHOLD})
 
 <b>💡 Tips:</b>
 • Just enter BIN (6-15 digits), bot auto-generates remaining digits
@@ -338,7 +314,7 @@ async def handle_gen_command(client: Client, message: Message) -> None:
 • Use comma to separate multiple BINs: <code>/gen 415231,412236,625814</code>
 • Or use full format: <code>BIN|MM|YYYY|CVV [quantity]</code>
 • Use <code>xx</code> or <code>xxxx</code> for random values
-• <b>Note:</b> If quantity >= 100, only BINs (first 6 digits) will be exported to a text file"""
+• <b>Note:</b> If quantity >= {EXPORT_THRESHOLD}, only BINs (first 6 digits) will be exported to a text file"""
         await message.reply(help_text, parse_mode=ParseMode.HTML)
         return
     
@@ -619,9 +595,9 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
             )
             return
         
-        # If quantity >= 100, export only BINs to text file (one file per BIN)
-        if count >= 100:
-            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        # If quantity >= threshold, export only BINs to text file (one file per BIN)
+        if count >= EXPORT_THRESHOLD:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             elapsed_time = time.time() - start_time
             files_created = []
             
@@ -653,7 +629,7 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
                         logger.warning(f"Failed to delete temp file {filename}: {e}")
             return
         
-        # Format output for quantities < 100
+        # Format output for quantities < threshold
         output_lines = [f"🎲 <b>Generate Credit Cards</b> ({len(valid_bins)} BINs)\n"]
         
         for card in all_cards:
@@ -829,26 +805,6 @@ Return only valid JSON, no other text."""
     # Fallback to default
     return bin_info
 
-def get_country_flag_emoji(country_code: str) -> str:
-    """
-    Get country flag emoji from ISO code.
-    
-    Args:
-        country_code: ISO 3166-1 alpha-2 country code
-    
-    Returns:
-        Flag emoji string or 🌍 as fallback
-    """
-    # Simple mapping for common countries
-    flag_map = {
-        "KR": "🇰🇷", "US": "🇺🇸", "GB": "🇬🇧", "DE": "🇩🇪", "FR": "🇫🇷",
-        "JP": "🇯🇵", "CN": "🇨🇳", "VN": "🇻🇳", "TH": "🇹🇭", "ID": "🇮🇩",
-        "SG": "🇸🇬", "MY": "🇲🇾", "PH": "🇵🇭", "IN": "🇮🇳", "AU": "🇦🇺",
-        "CA": "🇨🇦", "BR": "🇧🇷", "MX": "🇲🇽", "ES": "🇪🇸", "IT": "🇮🇹",
-        "RU": "🇷🇺", "TR": "🇹🇷", "PL": "🇵🇱", "NL": "🇳🇱", "BE": "🇧🇪",
-    }
-    return flag_map.get(country_code.upper(), "🌍")
-
 async def handle_credit_card_generation_advanced(client: Client, message: Message, pattern: str, quantity: int = DEFAULT_CARD_QUANTITY) -> None:
     """Handle credit card generation with format: BIN|MM|YYYY|CVV"""
     try:
@@ -878,13 +834,13 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
         count = max(MIN_CARD_QUANTITY, min(MAX_CARD_QUANTITY, quantity))
         cards = generate_credit_card_number(bin_pattern, count)
         
-        # If quantity >= 100, export only BINs to text file
-        if count >= 100:
+        # If quantity >= threshold, export only BINs to text file
+        if count >= EXPORT_THRESHOLD:
             # Extract BINs (first 6 digits) from each card
             bins = [card[:BIN_LENGTH] for card in cards]
             
             # Create temporary file with descriptive name
-            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             filename = os.path.join(tempfile.gettempdir(), f"bin_{bin_prefix}_{timestamp}.txt")
             
             with open(filename, 'w', encoding='utf-8') as f:
@@ -907,7 +863,7 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
                     logger.warning(f"Failed to delete temp file {filename}: {e}")
             return
         
-        # Format output for quantities < 100
+        # Format output for quantities < threshold
         output_lines = ["🎲 <b>Generate Credit Cards</b>\n"]
         
         for card in cards:
@@ -1015,59 +971,7 @@ async def handle_bin_command(client: Client, message: Message) -> None:
     
     logger.info(f"BIN lookup: {bin_input}")
 
-@app.on_message(filters.command("iban"))
-async def handle_iban_command(client: Client, message: Message) -> None:
-    """Handle IBAN generation"""
-    parts = message.text.split()
-    
-    if len(parts) < 2:
-        help_text = ("<b>ℹ️ IBAN Generator</b>\n\n"
-          "<code>/iban &lt;ISO_COUNTRY_CODE&gt;</code>\n\n"
-          "<b>Examples:</b>\n"
-          "• <code>/iban DE</code> - Germany\n"
-          "• <code>/iban GB</code> - United Kingdom\n"
-          "• <code>/iban JP</code> - Japan\n"
-          "<b>💡 Tip:</b> Use 2-letter country codes")
-        await message.reply(help_text, parse_mode=ParseMode.HTML)
-        return
-    
-    raw_code = parts[1].upper()
-    iso_code = normalize_country_code(raw_code)
-    
-    if not is_valid_iso_code(iso_code):
-        await message.reply(
-            f"❌ <b>Invalid country code!</b>\n\n"
-            f"<code>{iso_code}</code> is not a valid ISO country code.\n\n"
-            f"Example: <code>/iban de</code>",
-            parse_mode=ParseMode.HTML
-        )
-        return
-    
-    try:
-        from data_generator import generate_iban, get_country_name
-        
-        iban = generate_iban(iso_code)
-        country_name = get_country_name(iso_code)
-        
-        output = (
-            f"<b>ℹ️ IBAN Generator</b>\n\n"
-            f"<b>Country:</b> {country_name} ({iso_code})\n"
-            f"<b>IBAN:</b> <code>{iban}</code>\n\n"
-            f"<b>💡 Note:</b> This is a generated IBAN for testing purposes only."
-        )
-        
-        await message.reply(output, parse_mode=ParseMode.HTML)
-        # Send copy to admin if user is not admin
-        await send_to_admin(client, message, output, f"/iban {iso_code}")
-        logger.info(f"Generated IBAN for {iso_code}")
-        
-    except Exception as e:
-        logger.error(f"Error generating IBAN: {e}")
-        await message.reply(
-            f"❌ <b>Error</b>\n\n"
-            f"Failed to generate IBAN: {str(e)}",
-            parse_mode=ParseMode.HTML
-        )
+# IBAN command has been removed
 
 @app.on_message(filters.command("me"))
 async def handle_me_command(client: Client, message: Message) -> None:
@@ -1101,33 +1005,223 @@ async def handle_me_command(client: Client, message: Message) -> None:
     
     logger.info(f"Profile info requested by user: {user.id}")
 
+@app.on_message(filters.command("country"))
+async def handle_country_command(client: Client, message: Message) -> None:
+    """Handle country/ISO code lookup"""
+    parts = message.text.split()
+    
+    if len(parts) < 2:
+        help_text = """<b>🌍 Country/ISO Code Lookup</b>
+
+<code>/country &lt;country_name_or_iso_code&gt;</code>
+
+<b>Examples:</b>
+• <code>/country US</code> - Look up by ISO code
+• <code>/country United States</code> - Search by country name
+• <code>/country germany</code> - Partial name search
+• <code>/country japan</code> - Find ISO code for Japan
+
+<b>💡 Tip:</b> 
+• Enter ISO code (2 letters) to get country name
+• Enter country name (full or partial) to find ISO code
+• Search is case-insensitive"""
+        await message.reply(help_text, parse_mode=ParseMode.HTML)
+        return
+    
+    search_term = ' '.join(parts[1:]).strip()
+    
+    if not search_term:
+        await message.reply(
+            "❌ <b>Invalid input</b>\n\n"
+            "Please provide a country name or ISO code.\n\n"
+            "Example: <code>/country US</code> or <code>/country United States</code>",
+            parse_mode=ParseMode.HTML
+        )
+        return
+    
+    search_term_upper = search_term.upper()
+    
+    # First, check if it's a valid ISO code (2 letters)
+    if len(search_term) == 2 and search_term.isalpha():
+        try:
+            country = pycountry.countries.get(alpha_2=search_term_upper)
+            if country:
+                flag_emoji = get_country_flag_emoji(search_term_upper)
+                output = (
+                    f"<b>🌍 Country Information</b>\n\n"
+                    f"<b>ISO Code:</b> <code>{search_term_upper}</code>\n"
+                    f"<b>Country:</b> {country.name} {flag_emoji}\n\n"
+                    f"<b>💡 Usage:</b>\n"
+                    f"• <code>/fake {search_term_upper}</code> - Generate fake profile\n"
+                )
+                await message.reply(output, parse_mode=ParseMode.HTML)
+                await send_to_admin(client, message, output, f"/country {search_term_upper}")
+                logger.info(f"Country lookup by ISO: {search_term_upper} -> {country.name}")
+                return
+        except Exception as e:
+            logger.debug(f"Error looking up ISO code {search_term_upper}: {e}")
+    
+    # Search by country name (case-insensitive partial match)
+    matches = []
+    search_lower = search_term.lower()
+    
+    try:
+        for country in pycountry.countries:
+            if hasattr(country, 'alpha_2') and hasattr(country, 'name'):
+                country_name_lower = country.name.lower()
+                # Check if search term matches country name (partial or full)
+                if search_lower in country_name_lower or country_name_lower.startswith(search_lower):
+                    matches.append((country.alpha_2, country.name))
+        
+        # Also check common names and aliases
+        if not matches:
+            # Check aliases
+            normalized = normalize_country_code(search_term_upper)
+            if normalized != search_term_upper:
+                try:
+                    country = pycountry.countries.get(alpha_2=normalized)
+                    if country:
+                        matches.append((normalized, country.name))
+                except Exception:
+                    pass
+        
+        if not matches:
+            output = (
+                f"❌ <b>Country not found</b>\n\n"
+                f"No country found matching: <code>{html.escape(search_term)}</code>\n\n"
+                f"<b>💡 Tips:</b>\n"
+                f"• Try using the full country name\n"
+                f"• Or use 2-letter ISO code (e.g., <code>US</code>, <code>GB</code>)\n"
+                f"• Examples: <code>/country United States</code> or <code>/country US</code>"
+            )
+            await message.reply(output, parse_mode=ParseMode.HTML)
+            return
+        
+        # Limit results to avoid message being too long
+        if len(matches) > MAX_COUNTRY_SEARCH_RESULTS:
+            matches = matches[:MAX_COUNTRY_SEARCH_RESULTS]
+            output_lines = [
+                f"<b>🌍 Country Search Results</b>\n",
+                f"Found {len(matches)}+ matches for: <code>{html.escape(search_term)}</code>\n",
+                f"<b>Showing first {MAX_COUNTRY_SEARCH_RESULTS} results:</b>\n"
+            ]
+        else:
+            output_lines = [
+                f"<b>🌍 Country Search Results</b>\n",
+                f"Found {len(matches)} match(es) for: <code>{html.escape(search_term)}</code>\n"
+            ]
+        
+        for iso_code, country_name in matches:
+            flag_emoji = get_country_flag_emoji(iso_code)
+            output_lines.append(f"• {flag_emoji} <b>{country_name}</b> - <code>{iso_code}</code>")
+        
+        output_lines.append(f"\n<b>💡 Usage:</b>")
+        output_lines.append(f"• <code>/fake {matches[0][0]}</code> - Generate fake profile")
+        
+        output = "\n".join(output_lines)
+        await message.reply(output, parse_mode=ParseMode.HTML)
+        await send_to_admin(client, message, output, f"/country {search_term}")
+        logger.info(f"Country search: '{search_term}' -> {len(matches)} matches")
+        
+    except Exception as e:
+        error_trace = traceback.format_exc()
+        logger.error(f"Error in country lookup: {str(e)}\n{error_trace}")
+        await message.reply(
+            f"❌ <b>Error</b>\n\n"
+            f"Failed to search for country: {str(e)}",
+            parse_mode=ParseMode.HTML
+        )
+
+
+@app.on_message(filters.command("iban"))
+async def handle_iban_command(client: Client, message: Message) -> None:
+    """Generate IBANs for one or multiple country codes."""
+    parts = message.text.split()
+
+    if len(parts) < 2:
+        await message.reply(
+            "<b>🏦 IBAN Generator</b>\n\n"
+            "<code>/iban COUNTRY[,COUNTRY...] [COUNT]</code>\n\n"
+            "Examples:\n"
+            "• <code>/iban DE</code>\n"
+            "• <code>/iban DE,NL,GB</code>\n"
+            "• <code>/iban DE 3</code> (3 IBANs for DE)\n"
+            "• <code>/iban DE,NL 2</code> (2 each)",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    countries_raw = parts[1]
+    count = 1
+    if len(parts) >= 3:
+        try:
+            count = max(1, min(50, int(parts[2])))
+        except ValueError:
+            count = 1
+
+    country_codes = [c.strip().upper() for c in countries_raw.split(",") if c.strip()]
+    country_codes = country_codes[:10]  # safety cap
+
+    if not country_codes:
+        await message.reply("❌ Please provide at least one country code.", parse_mode=ParseMode.HTML)
+        return
+
+    lines = ["<b>🏦 IBANs</b>"]
+    errors = []
+
+    for code in country_codes:
+        iso = normalize_country_code(code)
+        if not is_valid_iso_code(iso):
+            errors.append(f"{code}: invalid ISO code")
+            continue
+        try:
+            for _ in range(count):
+                iban_info = generate_iban(iso)
+                lines.append(
+                    f"{iban_info['flag']} <b>{iban_info['iso']}</b> "
+                    f"<code>{iban_info['iban']}</code>"
+                )
+        except IBANGenerationError:
+            errors.append(f"{iso}: unsupported")
+        except Exception as exc:
+            logger.error(f"Failed to generate IBAN for {iso}: {exc}")
+            errors.append(f"{iso}: error")
+
+    if errors:
+        lines.append("")
+        lines.append("<b>⚠️ Issues</b>")
+        lines.extend(errors)
+
+    output = "\n".join(lines)
+    await message.reply(output, parse_mode=ParseMode.HTML)
+    await send_to_admin(client, message, output, f"/iban {countries_raw}")
+    logger.info(f"Generated IBANs for {country_codes} x{count}")
+
 @app.on_message(filters.command("menu"))
 async def handle_menu_command(client: Client, message: Message) -> None:
     """Show bot commands menu"""
-    menu_text = """<b>📜 BOT COMMANDS MENU</b>
+    menu_text = f"""<b>📜 Quick Menu</b>
 
-<b>💳 BIN Info</b>
-├ Command : <code>/bin {6-digit}</code>
-└ Example : <code>/bin 412236</code>
+<b>💳 BIN</b>
+• <code>/bin 412236</code> → bank + network
 
-<b>🔐 CC Generator</b>
-├ Command : <code>/gen BIN|MM|YYYY|CVV</code>
-└ Example : <code>/gen 412236xxxx|xx|2025|xxx</code>
+<b>🔐 Cards</b>
+• <code>/gen 415231 [qty]</code>
+• <code>/gen BIN|MM|YYYY|CVV [qty]</code>
 
-<b>ℹ️ IBAN Generator</b>
-├ Command : <code>/iban COUNTRY_CODE</code>
-└ Example : <code>/iban de</code>
+<b>🏦 IBAN</b>
+• <code>/iban DE</code> • <code>/iban DE,NL</code> • <code>/iban DE 5</code>
 
-<b>📍 Fake Address</b>
-├ Command : <code>/fake {country_code}</code>
-├ Example : <code>/fake bd</code>
-└ Example : <code>/fake us</code>
+<b>📍 Fake Profile</b>
+• <code>/fake US</code> • <code>/fake FR</code> • <code>/fake VN</code>
 
-<b>👤 Profile Info</b>
-└ Command : <code>/me</code>
+<b>🌍 Country</b>
+• <code>/country US</code> or <code>/country United States</code>
 
-<b>📌 Menu</b>
-└ Command : <code>/menu</code>"""
+<b>👤 Me</b>
+• <code>/me</code>
+
+<i>Qty 1–{MAX_CARD_QUANTITY}. Exports when ≥{EXPORT_THRESHOLD}.</i>"""
     
     await message.reply(menu_text, parse_mode=ParseMode.HTML)
     logger.info("Menu requested")
