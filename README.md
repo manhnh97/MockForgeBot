@@ -8,8 +8,10 @@ A Telegram bot for generating realistic fake user profiles, credit cards, IBANs,
 - **Credit Card Generation** (`/gen`): Generate valid credit card numbers with BIN patterns
 - **BIN Information Lookup** (`/bin`): Look up Bank Identification Number information
 - **IBAN Generation** (`/iban`): Generate valid IBANs for different countries
+- **70+ Country Support**: Dedicated generators for 70+ countries with country-specific formats
+- **Deterministic Generation**: Seed-based generation for reproducible results
+- **Schema-Valid Data**: All generated data follows country-specific validation rules
 - **AI-Powered**: Uses Ollama with qwen2.5:7b model for realistic data generation
-- **Country-Specific**: Supports country-specific formats for addresses, phone numbers, and postal codes
 
 ## Requirements
 
@@ -91,7 +93,7 @@ python bot.py
 
 #### Optional - AI/Ollama Configuration
 - `AI_BASE_URL`: Ollama server URL (default: `http://192.100.50.101:11434`)
-- `AI_MODEL`: Model name to use (default: `testdata-de-runtime`)
+- `AI_MODEL`: Model name to use (default: `qwen2.5:7b`)
 - `AI_TIMEOUT`: Request timeout in seconds (default: `90`)
 
 #### Optional - Bot Configuration
@@ -112,10 +114,13 @@ python bot.py
 #### `/fake <COUNTRY_CODE>`
 Generate a fake user profile for the specified country.
 
+**Supported Countries:** US, GB, DE, FR, IT, ES, CA, AU, BR, CN, JP, KR, IN, VN, TH, SG, MY, PH, ID, NL, BE, CH, AT, PL, CZ, SE, NO, DK, FI, PT, GR, IE, NZ, ZA, MX, AR, CL, CO, PE, AE, SA, TR, IL, and 30+ more countries.
+
 **Examples:**
 - `/fake US` - Generate US profile
 - `/fake VN` - Generate Vietnam profile
 - `/fake DE` - Generate Germany profile
+- `/fake GB` - Generate UK profile
 
 #### `/gen <BIN> [quantity]`
 Generate credit card numbers with the specified BIN.
@@ -155,19 +160,31 @@ MockForgeBot/
 │   ├── __init__.py
 │   ├── bot.py                 # Main bot handler
 │   ├── ai_client.py          # Ollama API client
-│   ├── data_generator.py     # Data generation functions
+│   ├── config.py             # Configuration management
 │   ├── formatter.py          # Output formatting
+│   ├── iban_service.py       # IBAN generation service
 │   ├── identity_tracker.py   # Identity uniqueness tracking
 │   ├── logger_config.py      # Logging configuration
-│   ├── system_prompts.py     # AI system prompts
+│   ├── system_prompts.py      # AI system prompts
 │   ├── user_prompts.py       # AI user prompts
-│   └── data/
-│       ├── phone_formats.py
-│       ├── postal_formats.py
-│       └── street_names.py
+│   ├── data_generator/       # Country-specific data generators
+│   │   ├── __init__.py
+│   │   ├── base.py           # Base generator utilities
+│   │   ├── us_generator.py   # US data generator
+│   │   ├── gb_generator.py   # UK data generator
+│   │   ├── de_generator.py   # Germany data generator
+│   │   ├── ...               # 70+ country generators
+│   │   └── [country]_generator.py
+│   ├── data/                 # Data files
+│   │   ├── phone_formats.py
+│   │   ├── postal_formats.py
+│   │   └── street_names.py
+│   ├── logs/                 # Log files (gitignored)
+│   └── utils/                # Utility modules
 ├── docker-compose.yml
 ├── Dockerfile
 ├── requirements.txt
+├── .gitignore
 └── README.md
 ```
 
@@ -175,11 +192,38 @@ MockForgeBot/
 
 - **bot.py**: Main Telegram bot handler with command processors
 - **ai_client.py**: Handles communication with Ollama API
-- **data_generator.py**: Generates fake data (phones, addresses, cards, etc.)
+- **data_generator/**: Country-specific data generation modules
+  - **base.py**: Base utilities and shared functions (BIN lookup, card generation)
+  - **Country generators**: 70+ country-specific generators (us_generator.py, gb_generator.py, etc.)
+  - Each generator provides deterministic, schema-valid data for its country
+- **iban_service.py**: IBAN generation and validation service
+- **formatter.py**: Output formatting for Telegram messages
+- **identity_tracker.py**: Tracks generated identities to ensure uniqueness
 - **system_prompts.py**: System-level prompts for AI behavior control
 - **user_prompts.py**: User-level prompts for specific data generation tasks
 
 ## Development
+
+### Data Generator Module
+
+The `app/data_generator/` module contains country-specific generators:
+
+- **Base Module** (`base.py`): Provides shared utilities including:
+  - BIN database and lookup functions
+  - Credit card number generation (Luhn algorithm)
+  - Country name mapping
+  - Common validation utilities
+
+- **Country Generators**: Each country has its own generator file (e.g., `us_generator.py`, `gb_generator.py`):
+  - Deterministic generation (seed-based for reproducibility)
+  - Country-specific validation rules
+  - Schema-valid data (addresses, phone numbers, postal codes)
+  - Administrative hierarchy consistency (state → city → postal code)
+
+- **Generator Functions**: Each generator exports:
+  - `generate_[country]_profile(seed=None)`: Generate a complete profile
+  - `validate_[country]_profile(profile)`: Validate generated profile
+  - Country-specific constants (postal code ranges, area codes, etc.)
 
 ### Code Quality
 
@@ -189,6 +233,7 @@ The project follows Python best practices:
 - Structured logging
 - Modular architecture
 - Clear separation of concerns
+- Country-isolated generators (no cross-country data mixing)
 
 ### Logging
 
@@ -204,10 +249,12 @@ To test the bot locally:
 
 ## Security Notes
 
-- This bot generates **fake/test data only** for testing and development purposes
+- This bot generates **synthetic data only** for testing and development purposes
 - Generated credit card numbers are not valid for real transactions
+- Generated profiles use clearly synthetic patterns (tagged names, synthetic addresses)
 - Do not use generated data for fraudulent purposes
 - Keep your `.env` file secure and never commit it to version control
+- Session files (`.session`) are gitignored for security
 
 ## License
 

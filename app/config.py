@@ -21,10 +21,7 @@ class Config:
     TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
     DEFAULT_BOT_USERNAME: str = os.getenv("DEFAULT_BOT_USERNAME", "@ccmkay_bot")
     
-    # AI/Ollama Configuration
-    AI_BASE_URL: str = os.getenv("AI_BASE_URL", "http://192.100.50.101:11434")
-    AI_MODEL: str = os.getenv("AI_MODEL", "testdata-de-runtime")
-    AI_TIMEOUT: int = int(os.getenv("AI_TIMEOUT", "90"))
+    # AI/Ollama Configuration removed - using Faker library instead
     
     # Admin Configuration
     ADMIN_IDS: List[int] = []
@@ -34,7 +31,7 @@ class Config:
     
     # Logging Configuration
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "DEBUG")
-    LOG_DIR: str = os.getenv("LOG_DIR", "logs")
+    LOG_DIR: str = os.getenv("LOG_DIR", "app/logs")
     
     @classmethod
     def _load_admin_ids(cls) -> List[int]:

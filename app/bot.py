@@ -18,15 +18,12 @@ import os
 from datetime import datetime
 from typing import Dict, Any
 
-import httpx
 import pycountry
 from pyrogram import Client, filters
 from pyrogram.types import Message
 from pyrogram.enums import ParseMode, ChatAction
 
-from ai_client import AIClient
-from user_prompts import build_profile_prompt
-from system_prompts import PROFILE_SYSTEM_PROMPT, BIN_SYSTEM_PROMPT
+# AI client removed - using Faker library instead
 from data_generator import (
     generate_python_fields,
     generate_email_from_name,
@@ -56,7 +53,6 @@ CREDIT_CARD_LENGTH = 16
 BIN_LENGTH = 6
 MAX_BIN_LENGTH = 15
 MAX_EMAIL_GENERATION_ATTEMPTS = 10
-MAX_AI_RETRIES = 1
 EXPORT_THRESHOLD = 100  # Export to file if quantity >= this value
 MAX_COUNTRY_SEARCH_RESULTS = 20  # Maximum number of country search results to display
 CREDIT_CARD_PATTERN = re.compile(r'^[0-9xX]+$')
@@ -69,7 +65,7 @@ if not config.validate():
         "Please set these environment variables or add them to .env file."
     )
 
-ai_client = AIClient(config.AI_BASE_URL, config.AI_MODEL, config.AI_TIMEOUT)
+# AI client removed - using Faker library for data generation
 
 app = Client(
     config.BOT_SESSION_NAME,
@@ -82,81 +78,7 @@ app = Client(
 bot_username: str | None = None
 _username_lock: bool = False  # Simple lock to prevent concurrent requests
 
-def _validate_ai_profile_result(ai_result: Dict[str, Any], attempt: int) -> bool:
-    """
-    Validate AI-generated profile result.
-    
-    Args:
-        ai_result: AI response dictionary
-        attempt: Current attempt number (for logging)
-    
-    Returns:
-        True if valid, False otherwise
-    """
-    if not ai_result or not isinstance(ai_result, dict):
-        logger.warning(f"AI result is empty or invalid (attempt {attempt + 1})")
-        return False
-    
-    # Check required fields
-    if "full_name" not in ai_result or not ai_result["full_name"]:
-        logger.warning(f"AI result missing 'full_name' (attempt {attempt + 1})")
-        return False
-    
-    # Validate full_name is not empty and not a place name
-    full_name = str(ai_result["full_name"]).strip()
-    if len(full_name) <= 2 or full_name.lower().endswith(("city", "province", "state", "region")):
-        logger.warning(f"AI result 'full_name' invalid: {full_name} (attempt {attempt + 1})")
-        return False
-    
-    # Check city
-    if "city" not in ai_result or not ai_result["city"]:
-        logger.warning(f"AI result missing 'city' (attempt {attempt + 1})")
-        return False
-    
-    # Check state_or_region
-    if "state_or_region" not in ai_result or not ai_result["state_or_region"]:
-        logger.warning(f"AI result missing 'state_or_region' (attempt {attempt + 1})")
-        return False
-    
-    return True
-
-
-def _generate_ai_profile_with_retry(user_prompt: str, max_retries: int = 1) -> Dict[str, Any] | None:
-    """
-    Generate AI profile with retry logic.
-    
-    Args:
-        user_prompt: User prompt for AI generation
-        max_retries: Maximum number of retry attempts
-    
-    Returns:
-        Validated AI result dictionary or None if all attempts failed
-    """
-    ai_result = None
-    for attempt in range(max_retries + 1):
-        try:
-            ai_result = ai_client.generate(
-                user_prompt=user_prompt,
-                system_prompt=PROFILE_SYSTEM_PROMPT
-            )
-            
-            # Validate AI result
-            if _validate_ai_profile_result(ai_result, attempt):
-                break
-            
-            # If validation failed and it's not the last attempt, retry
-            if attempt < max_retries:
-                logger.debug(f"Retrying AI generation (attempt {attempt + 2}/{max_retries + 1})...")
-                ai_result = None
-        except Exception as e:
-            logger.error(f"Error calling AI (attempt {attempt + 1}): {e}")
-            if attempt < max_retries:
-                logger.debug(f"Retrying AI generation (attempt {attempt + 2}/{max_retries + 1})...")
-                ai_result = None
-            else:
-                raise
-    
-    return ai_result
+# AI profile generation functions removed - using Faker library instead
 
 
 def is_admin(user_id: int) -> bool:
@@ -429,31 +351,13 @@ async def handle_fake_command(client: Client, message: Message) -> None:
         tracker.reset()
         
         try:
-            python_fields = generate_python_fields(iso_code)
-            logger.debug(f"Python fields generated: {list(python_fields.keys())}")
-        except Exception as e:
-            logger.error(f"Error generating Python fields: {e}")
-            logger.error(traceback.format_exc())
-            await message.reply(f"Error: Failed to generate base fields - {str(e)}")
-            return
-        
-        country_name = python_fields.get("country_name", iso_code)
-        user_prompt = build_profile_prompt(iso_code)
-        
-        logger.debug("Calling AI client...")
-        ai_result = _generate_ai_profile_with_retry(user_prompt, max_retries=MAX_AI_RETRIES)
-        
-        if ai_result and "full_name" in ai_result:
-            # Filter out None values from AI result to avoid overwriting Python fields
-            ai_result_clean = {k: v for k, v in ai_result.items() if v is not None}
-            result = {**python_fields, **ai_result_clean}
+            # Generate all fields using Faker and Python-based generators
+            result = generate_python_fields(iso_code)
+            logger.debug(f"Profile fields generated: {list(result.keys())}")
             
-            # Update gender based on full_name (infer from name for better accuracy)
-            from data_generator import generate_gender
-            result["gender"] = generate_gender(result["full_name"])
-            
+            # Generate email from name
             result["email"] = generate_email_from_name(result["full_name"])
-            logger.debug(f"Final merged profile fields: {list(result.keys())}")
+            
             logger.info(f"Successfully generated profile for {iso_code}: {result.get('full_name', 'N/A')} in {result.get('city', 'N/A')}, {result.get('state_or_region', 'N/A')}")
             
             requester_name = get_requester_name(message)
@@ -464,66 +368,15 @@ async def handle_fake_command(client: Client, message: Message) -> None:
             sent_message = await message.reply(formatted_output, parse_mode=ParseMode.HTML)
             # Send copy to admin if user is not admin
             await send_to_admin(client, message, formatted_output, f"/fake {iso_code}")
-        else:
-            logger.warning(f"AI did not return valid response. Result: {ai_result}")
+        except Exception as e:
+            logger.error(f"Error generating profile: {e}")
+            logger.error(traceback.format_exc())
             await message.reply(
-                "❌ <b>Error:</b> Failed to generate data. AI did not return valid response.\n\n"
+                f"❌ <b>Error:</b> Failed to generate profile data.\n\n"
+                f"Error: {str(e)}\n\n"
                 "Please try again or contact support if the issue persists.",
                 parse_mode=ParseMode.HTML
             )
-    except httpx.ConnectError as e:
-        error_trace = traceback.format_exc()
-        logger.error(f"Connection error: {str(e)}\n{error_trace}")
-        await message.reply(
-            "❌ <b>Connection Error</b>\n\n"
-            "Cannot connect to AI server. Please check:\n"
-            "• AI server is running\n"
-            "• Network connectivity\n"
-            "• Server URL configuration\n\n"
-            "Contact administrator for assistance.",
-            parse_mode=ParseMode.HTML
-        )
-    except httpx.HTTPStatusError as e:
-        error_trace = traceback.format_exc()
-        logger.error(f"HTTP error: {str(e)}\n{error_trace}")
-        if e.response.status_code == 404:
-            await message.reply(
-                "❌ <b>AI Server Error (404)</b>\n\n"
-                "The AI server endpoint was not found. Please check:\n"
-                "• Ollama server is running\n"
-                "• Model name is correct\n"
-                "• API endpoint is accessible\n\n"
-                "Contact administrator for assistance.",
-                parse_mode=ParseMode.HTML
-            )
-        else:
-            await message.reply(
-                f"❌ <b>AI Server Error</b>\n\n"
-                f"HTTP Error {e.response.status_code}: {str(e)}\n\n"
-                "Please try again later or contact support.",
-                parse_mode=ParseMode.HTML
-            )
-    except httpx.TimeoutException as e:
-        error_trace = traceback.format_exc()
-        logger.error(f"Timeout error: {str(e)}\n{error_trace}")
-        await message.reply(
-            "❌ <b>Timeout Error</b>\n\n"
-            "The AI server took too long to respond. This may happen if:\n"
-            "• The server is overloaded\n"
-            "• The model is too large\n"
-            "• Network is slow\n\n"
-            "Please try again later.",
-            parse_mode=ParseMode.HTML
-        )
-    except httpx.RequestError as e:
-        error_trace = traceback.format_exc()
-        logger.error(f"Request error: {str(e)}\n{error_trace}")
-        await message.reply(
-            f"❌ <b>Request Error</b>\n\n"
-            f"Error: {str(e)}\n\n"
-            "Please try again later or contact support.",
-            parse_mode=ParseMode.HTML
-        )
     except Exception as e:
         error_trace = traceback.format_exc()
         logger.error(f"Error processing /fake command: {str(e)}\n{error_trace}")
@@ -723,12 +576,12 @@ async def get_bin_info_with_ai(
     chat_id: int | None = None
 ) -> Dict[str, str]:
     """
-    Get BIN info with AI fallback if not in database.
+    Get BIN info from static database (AI fallback removed).
     
     Args:
-        client: Pyrogram Client instance
+        client: Pyrogram Client instance (kept for compatibility)
         bin_prefix: 6-digit BIN prefix
-        chat_id: Optional chat ID for typing indicator
+        chat_id: Optional chat ID for typing indicator (kept for compatibility)
     
     Returns:
         Dictionary with BIN information (type, network, level, bank, country, country_code)
@@ -737,72 +590,12 @@ async def get_bin_info_with_ai(
     if bin_prefix in _bin_info_cache:
         return _bin_info_cache[bin_prefix]
     
-    # Try static database first
+    # Use static database only (AI fallback removed)
     from data_generator import get_bin_info
     bin_info = get_bin_info(bin_prefix)
     
-    # If found in database and not UNKNOWN, cache and return
-    if bin_info.get("network") != "UNKNOWN" and bin_info.get("bank") != "Unknown Bank":
-        _bin_info_cache[bin_prefix] = bin_info
-        return bin_info
-    
-    # If not found, try AI lookup
-    try:
-        logger.debug(f"BIN {bin_prefix} not in database, trying AI lookup...")
-        
-        # Send typing indicator to show bot is working
-        if chat_id:
-            try:
-                await client.send_chat_action(chat_id, ChatAction.TYPING)
-            except Exception as e:
-                logger.warning(f"Failed to send typing action: {e}")
-        
-        bin_prompt = f"""What is the BIN (Bank Identification Number) information for BIN {bin_prefix}?
-
-IMPORTANT: Use accurate, real-world BIN database information. BIN lookup is critical for financial data accuracy.
-
-Return ONLY valid JSON with these fields:
-- "type": CREDIT or DEBIT (must be accurate based on actual card type)
-- "network": VISA, MASTERCARD, AMEX, DISCOVER, CHINA_UNIONPAY, or other network name (must match actual network)
-- "level": CLASSIC, STANDARD, GOLD, PLATINUM, BUSINESS, or other level
-- "bank": Bank name (full official name, must be the actual issuing bank)
-- "country": Country name (must be the actual country where the bank is located)
-- "country_code": ISO 3166-1 alpha-2 country code (2 letters, must be accurate)
-
-Rules:
-1. BIN {bin_prefix} - Look up the actual bank and network for this specific BIN
-2. Be precise: Mastercard BINs start with 5, Visa BINs start with 4
-3. Use real bank names, not generic placeholders
-4. Country must match the bank's actual location
-
-Example: {{"type": "DEBIT", "network": "MASTERCARD", "level": "STANDARD", "bank": "Banco Nacional de Mexico, S.A.", "country": "Mexico", "country_code": "MX"}}
-
-Return only valid JSON, no other text."""
-        
-        ai_result = ai_client.generate(
-            user_prompt=bin_prompt,
-            system_prompt=BIN_SYSTEM_PROMPT
-        )
-        
-        if ai_result and isinstance(ai_result, dict):
-            # Validate and use AI result
-            if "network" in ai_result and "bank" in ai_result:
-                bin_info = {
-                    "type": ai_result.get("type", "CREDIT").upper(),
-                    "network": ai_result.get("network", "UNKNOWN").upper(),
-                    "level": ai_result.get("level", "STANDARD").upper(),
-                    "bank": ai_result.get("bank", "Unknown Bank"),
-                    "country": ai_result.get("country", "Unknown"),
-                    "country_code": ai_result.get("country_code", "XX").upper()
-                }
-                # Cache the result
-                _bin_info_cache[bin_prefix] = bin_info
-                logger.debug(f"AI found BIN info for {bin_prefix}: {bin_info['network']} - {bin_info['bank']}")
-                return bin_info
-    except Exception as e:
-        logger.error(f"Error getting BIN info from AI: {e}")
-    
-    # Fallback to default
+    # Cache the result
+    _bin_info_cache[bin_prefix] = bin_info
     return bin_info
 
 async def handle_credit_card_generation_advanced(client: Client, message: Message, pattern: str, quantity: int = DEFAULT_CARD_QUANTITY) -> None:

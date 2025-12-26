@@ -25,7 +25,7 @@ def _format_3digit() -> str:
 
 # Countries grouped by format
 _COUNTRIES_5DIGIT = [
-    "US", "DE", "FR", "KR", "MX", "IT", "ES", "TR", "TH", "ID", "MY",
+    "US", "VN", "DE", "FR", "KR", "MX", "IT", "ES", "TR", "TH", "ID", "MY",
     "DZ", "UA", "BA", "RS", "XK", "FI", "SE", "GR", "IL", "SA", "AE",
     "IQ", "PK", "LK", "MM", "KH", "MN", "NP", "BT", "MV", "YE", "QA",
     "KW", "JO", "SY", "LY", "SD", "UG", "TZ", "RW", "SO", "SS", "CF",
@@ -44,8 +44,9 @@ _COUNTRIES_4DIGIT = [
 ]
 
 _COUNTRIES_6DIGIT = [
-    "VN", "CN", "IN", "RU", "SG", "HK", "BY", "IR", "KZ", "UZ", "EC", "CO"
+    "CN", "IN", "RU", "SG", "HK", "BY", "IR", "KZ", "UZ", "EC", "CO"
 ]
+# VN uses 5-digit postal codes, not 6-digit
 
 # Unique formats
 POSTAL_FORMATS: dict[str, Callable[[], str]] = {

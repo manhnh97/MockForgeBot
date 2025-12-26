@@ -3,6 +3,11 @@ __pycache__/
 *.py[codz]
 *$py.class
 
+# Python cache directories
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+
 # C extensions
 *.so
 
@@ -65,10 +70,13 @@ db.sqlite3-journal
 logs/
 app/logs/
 *.log
+*.log.*
 
 # Pyrogram session files
 *.session
 *.session-journal
+app/*.session
+app/*.session-journal
 
 # Flask stuff:
 instance/
@@ -214,3 +222,21 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# Project-specific ignores
+# Environment and config files
+.env.local
+.env.*.local
+config.local.py
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini

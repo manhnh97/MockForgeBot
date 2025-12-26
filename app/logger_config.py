@@ -15,8 +15,24 @@ def setup_logger(name: str = "mock_forge_bot") -> logging.Logger:
     Default: INFO for file, WARNING for console (to reduce verbosity).
     """
     
-    # Create logs directory - will be at /app/app/logs in Docker, mounted to ./app/logs on host
+    # Create logs directory - ensures logs are written to app/logs/
+    # In Docker: /app/app/logs, on host: ./app/logs
     logs_dir = Path(config.LOG_DIR)
+    # If LOG_DIR is relative and starts with "app/", resolve it relative to workspace root
+    # Otherwise, resolve relative to the app directory (where logger_config.py is located)
+    if not logs_dir.is_absolute():
+        if config.LOG_DIR.startswith("app/"):
+            # If LOG_DIR is "app/logs", resolve from workspace root
+            # This works when running from workspace root or from app/ directory
+            import os
+            # Try to find workspace root (parent of app/ directory)
+            app_dir = Path(__file__).parent  # app/ directory
+            workspace_root = app_dir.parent  # workspace root
+            logs_dir = workspace_root / config.LOG_DIR
+        else:
+            # Relative path like "logs" - resolve relative to app directory
+            app_dir = Path(__file__).parent
+            logs_dir = app_dir / config.LOG_DIR
     logs_dir.mkdir(parents=True, exist_ok=True)
     
     # Create logger
