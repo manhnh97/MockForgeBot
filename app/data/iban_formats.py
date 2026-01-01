@@ -14,10 +14,21 @@ Example: "AL2!n8!n16!c" means:
 - 8 numeric digits
 - 16 alphanumeric characters
 """
+import re
+from functools import lru_cache
+from typing import Pattern, TypedDict
+
+
+class IbanFormatSpec(TypedDict):
+    """IBAN format specification for a country."""
+    length: int
+    format: str
+    country: str
+
 
 # IBAN format specifications
 # Format: {country_code: {"length": total_length, "format": format_string, "country": country_name}}
-IBAN_FORMATS = {
+IBAN_FORMATS: dict[str, IbanFormatSpec] = {
     "AL": {"length": 28, "format": "AL2!n8!n16!c", "country": "Albania"},
     "AD": {"length": 24, "format": "AD2!n4!n4!n12!c", "country": "Andorra"},
     "AT": {"length": 20, "format": "AT2!n5!n11!n", "country": "Austria"},
@@ -95,7 +106,7 @@ IBAN_FORMATS = {
 }
 
 
-def get_iban_format(iso_code: str) -> dict:
+def get_iban_format(iso_code: str) -> IbanFormatSpec | None:
     """
     Get IBAN format specification for a country.
     
@@ -137,3 +148,219 @@ def get_iban_bban_length(iso_code: str) -> int:
     total_length = get_iban_length(iso_code)
     return total_length - 4  # Subtract 2 for country code and 2 for check digits
 
+
+# --- Validation functions ---
+
+_FORMAT_TOKEN_RE = re.compile(r"(\d+)!([nac])")
+
+
+def _clean_iban(iban: str) -> str:
+    """Uppercase + remove spaces and common separators."""
+    return re.sub(r"[\s\-]+", "", iban or "").upper()
+
+
+def _charclass_for(t: str) -> str:
+    # n = digits, a = uppercase letters, c = alphanumeric
+    if t == "n":
+        return r"\d"
+    if t == "a":
+        return r"[A-Z]"
+    if t == "c":
+        return r"[A-Z0-9]"
+    raise ValueError(f"Unknown format type: {t!r}")
+
+
+@lru_cache(maxsize=None)
+def format_to_regex(fmt: str) -> Pattern[str]:
+    """
+    Convert a SWIFT-like IBAN format string (e.g. 'DE2!n8!n10!n')
+    into a compiled regex that matches the entire IBAN.
+    """
+    if not fmt or len(fmt) < 2:
+        raise ValueError("Invalid format string")
+
+    country = fmt[:2]
+    if not country.isalpha() or not country.isupper():
+        raise ValueError(f"Format must start with 2-letter country code, got: {country!r}")
+
+    rest = fmt[2:]
+    pos = 0
+    parts = [r"^", re.escape(country)]
+
+    while pos < len(rest):
+        m = _FORMAT_TOKEN_RE.match(rest, pos)
+        if not m:
+            raise ValueError(f"Invalid token in format {fmt!r} at position {pos}: {rest[pos:pos+10]!r}")
+        count = int(m.group(1))
+        t = m.group(2)
+        parts.append(f"{_charclass_for(t)}" + "{" + str(count) + "}")
+        pos = m.end()
+
+    parts.append(r"$")
+    return re.compile("".join(parts))
+
+
+def _iban_to_numeric_string_for_mod97(iban: str) -> str:
+    """
+    ISO 13616: move first 4 chars to end, convert letters A=10..Z=35.
+    """
+    rearranged = iban[4:] + iban[:4]
+    out = []
+    for ch in rearranged:
+        if ch.isdigit():
+            out.append(ch)
+        elif "A" <= ch <= "Z":
+            out.append(str(ord(ch) - ord("A") + 10))
+        else:
+            # any non [A-Z0-9] should fail earlier, but keep this strict
+            raise ValueError(f"Invalid character in IBAN: {ch!r}")
+    return "".join(out)
+
+
+def iban_checksum_valid(iban: str) -> bool:
+    """
+    Returns True if mod-97 checksum == 1.
+    Uses iterative mod to avoid huge integers.
+    """
+    iban = _clean_iban(iban)
+    if len(iban) < 5:
+        return False
+
+    try:
+        num = _iban_to_numeric_string_for_mod97(iban)
+    except ValueError:
+        return False
+
+    remainder = 0
+    for ch in num:
+        remainder = (remainder * 10 + (ord(ch) - ord("0"))) % 97
+    return remainder == 1
+
+
+def validate_iban_structure(iban: str) -> bool:
+    """
+    Validate IBAN structure only (country known + length + regex format).
+    Does not check checksum. Useful for data entry UI where you want to
+    accept structurally correct IBANs even if checksum fails.
+    
+    Args:
+        iban: IBAN string to validate
+    
+    Returns:
+        True if structure is valid, False otherwise
+    """
+    iban = _clean_iban(iban)
+    if len(iban) < 4:
+        return False
+
+    cc = iban[:2]
+    info = get_iban_format(cc)
+    if not info:
+        return False
+
+    if len(iban) != info["length"]:
+        return False
+
+    # structural format check
+    try:
+        rx = format_to_regex(info["format"])
+    except ValueError:
+        return False
+
+    return rx.match(iban) is not None
+
+
+def validate_iban(iban: str) -> bool:
+    """
+    Full validation:
+    - known country format (or fails)
+    - exact length match
+    - structural match using your format notation
+    - checksum (mod-97)
+    
+    Args:
+        iban: IBAN string to validate
+    
+    Returns:
+        True if IBAN is fully valid, False otherwise
+    """
+    return validate_iban_structure(iban) and iban_checksum_valid(iban)
+
+
+def validate_iban_detailed(iban: str) -> tuple[bool, str]:
+    """
+    Detailed validation with error reason.
+    Useful for APIs and debugging.
+    
+    Args:
+        iban: IBAN string to validate
+    
+    Returns:
+        Tuple of (is_valid: bool, reason: str)
+        If valid, reason is "valid".
+        If invalid, reason describes the failure:
+        - "too short" - IBAN is less than 4 characters
+        - "unknown country" - country code not recognized
+        - "wrong length" - length doesn't match country format
+        - "format mismatch" - structure doesn't match country format
+        - "bad checksum" - mod-97 checksum validation failed
+    """
+    iban = _clean_iban(iban)
+    if len(iban) < 4:
+        return False, "too short"
+
+    cc = iban[:2]
+    info = get_iban_format(cc)
+    if not info:
+        return False, "unknown country"
+
+    expected = info["length"]
+    actual = len(iban)
+    if actual != expected:
+        return False, f"wrong length (expected {expected}, got {actual})"
+
+    # structural format check
+    try:
+        rx = format_to_regex(info["format"])
+    except ValueError:
+        return False, "format mismatch"
+
+    if rx.match(iban) is None:
+        return False, "format mismatch"
+
+    # checksum check
+    if not iban_checksum_valid(iban):
+        return False, "bad checksum"
+
+    return True, "valid"
+
+
+def validate_format_specs(formats: dict[str, IbanFormatSpec]) -> dict[str, str]:
+    """
+    Optional: sanity-check that declared 'length' matches the sum of segments in 'format'.
+    Returns a dict {country_code: error_message} for any mismatches.
+    """
+    errors: dict[str, str] = {}
+    for cc, info in formats.items():
+        fmt = info["format"]
+        declared = info["length"]
+
+        if not fmt.startswith(cc):
+            errors[cc] = f"format {fmt!r} does not start with country code {cc!r}"
+            continue
+
+        # compute length: 2 letters + sum of token counts
+        total = 2
+        pos = 2
+        while pos < len(fmt):
+            m = _FORMAT_TOKEN_RE.match(fmt, pos)
+            if not m:
+                errors[cc] = f"invalid token near {fmt[pos:pos+10]!r}"
+                break
+            total += int(m.group(1))
+            pos = m.end()
+
+        if cc not in errors and total != declared:
+            errors[cc] = f"declared length {declared} != computed length {total} from {fmt!r}"
+
+    return errors
