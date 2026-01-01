@@ -5,10 +5,10 @@ PASS 100% (geo+format) + deterministic option.
 - City/Street -> postal code (format-only validation, no hard cross-field check)
 - Deterministic via seed (same seed => same output)
 """
-import re
 import random
-from typing import Dict, Any, List, Tuple, Optional
+import re
 from datetime import date, timedelta
+from typing import Dict, Any, List, Tuple, Optional
 
 from .base import get_country_name
 

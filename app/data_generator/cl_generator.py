@@ -6,11 +6,11 @@ PASS 100% (geo+format) + deterministic option.
 - Exact street match (no substring)
 - Deterministic via seed (same seed => same output)
 """
-from typing import Dict, Any, Optional
 import random
-import unicodedata
 import re
-from datetime import date
+import unicodedata
+from datetime import date, datetime
+from typing import Dict, Any, Optional
 
 from .base import get_country_name
 
@@ -216,9 +216,7 @@ def _validate_cl_profile(profile: Dict[str, Any], today: Optional[date] = None) 
     - Birthday: ISO format (YYYY-MM-DD), valid date, age 18-100
     - Street: Exact street name match (last comma-separated component)
     """
-    import re
-    from datetime import datetime, date as _date
-    today = today or _date.today()
+    today = today or date.today()
     
     # Rule 1: Full Name - Latin + Spanish diacritics + spaces + apostrophe/hyphen, 2-50 characters
     # Normalize to handle NFD input, smart quotes, whitespace

@@ -299,7 +299,7 @@ def infer_gender_from_name(full_name: str) -> str:
     # Fallback: prefer male/female over "other"
     return random.choice(["male", "female"])
 
-def generate_gender(full_name: str = None) -> str:
+def generate_gender(full_name: Optional[str] = None) -> str:
     """Generate gender - infer from name if provided, otherwise random"""
     if full_name:
         return infer_gender_from_name(full_name)
@@ -343,7 +343,6 @@ def validate_birthday(birthday: str, min_age: int = 18, max_age: int = 100) -> b
     Returns:
         True if birthday is valid, False otherwise
     """
-    
     try:
         # Check format: YYYY-MM-DD
         if not re.match(r'^\d{4}-\d{2}-\d{2}$', birthday):
@@ -384,13 +383,17 @@ def remove_non_ascii(name: str) -> str:
     normalized_name = unicodedata.normalize('NFKD', name)
     return ''.join([c for c in normalized_name if ord(c) < 128])
 
+# Constants
+_MAX_EMAIL_GENERATION_ATTEMPTS = 10
+_MAX_PHONE_VALIDATION_ATTEMPTS = 10
+_EMAIL_DOMAINS = ["gmail.com", "yahoo.com", "outlook.com", "hotmail.com"]
+
 def generate_email_from_name(full_name: str) -> str:
     """Generate email from name - freeze identity per request (no reuse)."""
     full_name = remove_non_ascii(full_name)
     name_parts = full_name.lower().split()
-    domains = ["gmail.com", "yahoo.com", "outlook.com", "hotmail.com"]
     
-    domain = tracker.get_unused_domain(domains)
+    domain = tracker.get_unused_domain(_EMAIL_DOMAINS)
     
     if len(name_parts) >= 2:
         first = name_parts[0]
@@ -401,9 +404,8 @@ def generate_email_from_name(full_name: str) -> str:
     
     email = f"{username}@{domain}"
     
-    max_attempts = 10
     attempt = 0
-    while tracker.is_email_used(email) and attempt < max_attempts:
+    while tracker.is_email_used(email) and attempt < _MAX_EMAIL_GENERATION_ATTEMPTS:
         username = f"{generate_random_string(6)}"
         email = f"{username}@{domain}"
         attempt += 1
@@ -416,9 +418,13 @@ def generate_email_from_name(full_name: str) -> str:
 # Credit Card Generation
 # =========================
 
-def calculate_luhn_check_digit(card_number_without_check: str) -> str:
-    """Calculate Luhn check digit for credit card number"""
-    digits = [int(d) for d in card_number_without_check]
+def calculate_luhn_check_digit(card_number_without_check: Optional[str]) -> str:
+    """Calculate Luhn check digit for credit card number. Handles formatted input (spaces, hyphens)."""
+    s = "".join(ch for ch in (card_number_without_check or "") if ch.isdigit())
+    if not s:
+        return ""
+    
+    digits = [int(d) for d in s]
     digits.reverse()
     
     total = 0
@@ -433,6 +439,37 @@ def calculate_luhn_check_digit(card_number_without_check: str) -> str:
     
     check_digit = (10 - (total % 10)) % 10
     return str(check_digit)
+
+def luhn_is_valid(pan: Optional[str]) -> bool:
+    """Return True if pan passes Luhn checksum. Handles common formatting (spaces, hyphens)."""
+    if not pan:
+        return False
+    digits = "".join(ch for ch in pan if ch.isdigit())
+    if not digits:
+        return False
+
+    total = 0
+    # Process from right to left; double every second digit (excluding the check digit position)
+    reverse_digits = list(map(int, reversed(digits)))
+    for i, d in enumerate(reverse_digits):
+        if i % 2 == 1:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return total % 10 == 0
+
+def mask_pan(pan: Optional[str]) -> str:
+    """
+    Mask PAN (Primary Account Number) for safe display. Shows only last 4 digits.
+    Works with PANs of any length (typically 13-19 digits). Returns "****" if fewer than 4 digits.
+    """
+    if not pan:
+        return "****"
+    digits = "".join(ch for ch in pan if ch.isdigit())
+    if len(digits) < 4:
+        return "****"
+    return "**** **** **** " + digits[-4:]
 
 CREDIT_CARD_LENGTH = 16
 CARD_WITHOUT_CHECK_LENGTH = 15
@@ -507,6 +544,17 @@ def get_bin_info(bin_prefix: str) -> Dict[str, str]:
 # =========================
 # Mimesis-based Generation (Primary)
 # =========================
+
+# Vietnamese titles to filter out (these are NOT names)
+_VN_TITLES = ['bác', 'chú', 'anh', 'chị', 'cô', 'dì', 'ông', 'bà', 'em', 'cháu', 'thầy', 'cô giáo']
+
+def _filter_vietnamese_titles(name: str, iso_code: str) -> str:
+    """Filter out Vietnamese honorific titles from generated names."""
+    if iso_code.upper() != "VN":
+        return name
+    name_parts = name.split()
+    filtered_parts = [part for part in name_parts if part.lower() not in _VN_TITLES]
+    return " ".join(filtered_parts) if filtered_parts else name
 
 def _get_mimesis_locale(iso_code: str):
     """
@@ -725,11 +773,17 @@ def get_faker_locale(iso_code: str) -> str:
     # Fallback: try to infer from country name or use default
     return "en_US"
 
-def generate_full_name(iso_code: str, gender: str = None) -> Tuple[str, str]:
-    """Generate a full name using Mimesis (or Faker fallback) based on country locale. Returns Tuple of (full_name, gender)."""
-    # Vietnamese titles to filter out (these are NOT names)
-    VN_TITLES = ['bác', 'chú', 'anh', 'chị', 'cô', 'dì', 'ông', 'bà', 'em', 'cháu', 'thầy', 'cô giáo']
+def generate_full_name(iso_code: str, gender: Optional[str] = None) -> Tuple[str, str]:
+    """
+    Generate a full name using Mimesis (or Faker fallback) based on country locale.
     
+    Args:
+        iso_code: ISO 3166-1 alpha-2 country code
+        gender: Optional gender ('male' or 'female')
+    
+    Returns:
+        Tuple of (full_name, gender)
+    """
     # Try Mimesis first (primary)
     if MIMESIS_AVAILABLE and Person is not None:
         try:
@@ -742,35 +796,17 @@ def generate_full_name(iso_code: str, gender: str = None) -> Tuple[str, str]:
                         if gender.lower() == 'male':
                             first_name = person.first_name(gender=MimesisGender.MALE)
                             last_name = person.last_name()
-                            name = f"{first_name} {last_name}"
-                            # Filter out Vietnamese titles
-                            if iso_code.upper() == "VN":
-                                name_parts = name.split()
-                                filtered_parts = [part for part in name_parts if part.lower() not in VN_TITLES]
-                                if filtered_parts:
-                                    name = " ".join(filtered_parts)
+                            name = _filter_vietnamese_titles(f"{first_name} {last_name}", iso_code)
                             return (name, 'male')
                         elif gender.lower() == 'female':
                             first_name = person.first_name(gender=MimesisGender.FEMALE)
                             last_name = person.last_name()
-                            name = f"{first_name} {last_name}"
-                            # Filter out Vietnamese titles
-                            if iso_code.upper() == "VN":
-                                name_parts = name.split()
-                                filtered_parts = [part for part in name_parts if part.lower() not in VN_TITLES]
-                                if filtered_parts:
-                                    name = " ".join(filtered_parts)
+                            name = _filter_vietnamese_titles(f"{first_name} {last_name}", iso_code)
                             return (name, 'female')
                     except Exception:
                         pass
                 
-                name = person.full_name()
-                # Filter out Vietnamese titles
-                if iso_code.upper() == "VN":
-                    name_parts = name.split()
-                    filtered_parts = [part for part in name_parts if part.lower() not in VN_TITLES]
-                    if filtered_parts:
-                        name = " ".join(filtered_parts)
+                name = _filter_vietnamese_titles(person.full_name(), iso_code)
                 inferred_gender = infer_gender_from_name(name)
                 return (name, inferred_gender)
         except Exception:
@@ -787,32 +823,17 @@ def generate_full_name(iso_code: str, gender: str = None) -> Tuple[str, str]:
                     if gender.lower() == 'male':
                         first_name = fake.first_name_male() if hasattr(fake, 'first_name_male') else fake.first_name()
                         last_name = fake.last_name()
-                        name = f"{first_name} {last_name}"
-                        if iso_code.upper() == "VN":
-                            name_parts = name.split()
-                            filtered_parts = [part for part in name_parts if part.lower() not in VN_TITLES]
-                            if filtered_parts:
-                                name = " ".join(filtered_parts)
+                        name = _filter_vietnamese_titles(f"{first_name} {last_name}", iso_code)
                         return (name, 'male')
                     elif gender.lower() == 'female':
                         first_name = fake.first_name_female() if hasattr(fake, 'first_name_female') else fake.first_name()
                         last_name = fake.last_name()
-                        name = f"{first_name} {last_name}"
-                        if iso_code.upper() == "VN":
-                            name_parts = name.split()
-                            filtered_parts = [part for part in name_parts if part.lower() not in VN_TITLES]
-                            if filtered_parts:
-                                name = " ".join(filtered_parts)
+                        name = _filter_vietnamese_titles(f"{first_name} {last_name}", iso_code)
                         return (name, 'female')
                 except Exception:
                     pass
             
-            name = fake.name()
-            if iso_code.upper() == "VN":
-                name_parts = name.split()
-                filtered_parts = [part for part in name_parts if part.lower() not in VN_TITLES]
-                if filtered_parts:
-                    name = " ".join(filtered_parts)
+            name = _filter_vietnamese_titles(fake.name(), iso_code)
             inferred_gender = infer_gender_from_name(name)
             return (name, inferred_gender)
         except Exception:
@@ -863,7 +884,7 @@ def generate_state_or_region(iso_code: str) -> str:
     
     return f"Region ({iso_code})"
 
-def generate_city_with_state(iso_code: str, state_name: str = None) -> Tuple[str, str]:
+def generate_city_with_state(iso_code: str, state_name: Optional[str] = None) -> Tuple[str, str]:
     """Generate a city name that matches the state/region using Mimesis (or Faker fallback)."""
     # Try Mimesis first (primary)
     if MIMESIS_AVAILABLE and Address is not None:
@@ -948,13 +969,12 @@ def generate_phone(iso_code: str, format_output: bool = False) -> str:
     
     return phone
 
-def generate_phone_with_validation(iso_code: str, state: str = None) -> str:
+def generate_phone_with_validation(iso_code: str, state: Optional[str] = None) -> str:
     """Generate phone number validated with phonenumbers library."""
     phone = generate_phone(iso_code, format_output=False)
     
     if phonenumbers is not None:
-        max_attempts = 10
-        for attempt in range(max_attempts):
+        for attempt in range(_MAX_PHONE_VALIDATION_ATTEMPTS):
             try:
                 parsed = phonenumbers.parse(phone, iso_code.upper())
                 if phonenumbers.is_valid_number(parsed):
@@ -982,7 +1002,7 @@ def _get_pgeocode_instance(iso_code: str):
     
     return _pgeocode_cache.get(iso_upper)
 
-def generate_postal_code_and_city(iso_code: str, state: str = None) -> Tuple[str, str]:
+def generate_postal_code_and_city(iso_code: str, state: Optional[str] = None) -> Tuple[str, str]:
     """Generate postal code and city together for international countries to ensure they match."""
     nomi = _get_pgeocode_instance(iso_code)
     if nomi:
@@ -1026,7 +1046,7 @@ def generate_postal_code_and_city(iso_code: str, state: str = None) -> Tuple[str
     city, _ = generate_city_with_state(iso_code, state)
     return (postal_code, city)
 
-def generate_postal_code_with_validation(iso_code: str, city: str = None, state: str = None) -> str:
+def generate_postal_code_with_validation(iso_code: str, city: Optional[str] = None, state: Optional[str] = None) -> str:
     """Generate postal code with validation using pgeocode."""
     # Try pgeocode first
     nomi = _get_pgeocode_instance(iso_code)
@@ -1043,4 +1063,18 @@ def generate_postal_code_with_validation(iso_code: str, city: str = None, state:
     
     # Fallback
     return generate_postal_code(iso_code)
+
+# Quick validation assertions to lock in behavior
+if __name__ == "__main__":
+    # Test formatted input handling
+    assert luhn_is_valid("4242 4242-4242 4242") is True
+    assert mask_pan("4242 4242-4242 4242") == "**** **** **** 4242"
+    
+    # Test empty/non-digit input handling
+    assert calculate_luhn_check_digit("----") == ""
+    assert luhn_is_valid("----") is False
+    assert luhn_is_valid("") is False
+    assert luhn_is_valid(None) is False
+    assert mask_pan("") == "****"
+    assert mask_pan(None) == "****"
 

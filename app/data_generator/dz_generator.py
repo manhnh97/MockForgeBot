@@ -5,10 +5,10 @@ PASS 100% (geo+format) + deterministic option.
 - City/Street -> postal code (format-only validation, no hard cross-field check)
 - Deterministic via seed (same seed => same output)
 """
-import re
 import random
+import re
+from datetime import date, datetime, timedelta
 from typing import Dict, Any, List, Tuple, Optional
-from datetime import date, timedelta
 
 from .base import get_country_name
 
@@ -202,9 +202,6 @@ def _validate_dz_profile(profile: Dict[str, Any], today: Optional[date] = None) 
     - Birthday: ISO format (YYYY-MM-DD), valid date, age [25, 65] (strict bounds)
     - Street: Street name + house number format
     """
-    import re
-    from datetime import datetime
-    
     if today is None:
         today = date.today()
     

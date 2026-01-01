@@ -13,10 +13,10 @@ NOTE: Pakistan is "edge-case friendly" (similar to South Asia):
 - Postal code validation is format-only (users often don't know exact ZIP)
 - CNIC format: 13 digits with or without dashes (XXXXX-XXXXXXX-X)
 """
-import re
 import random
-from typing import Dict, Any, Optional
+import re
 from datetime import date, timedelta
+from typing import Dict, Any, Optional
 
 from .base import get_country_name
 
