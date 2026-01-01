@@ -169,6 +169,10 @@ DE_MOBILE_PREFIX = [
     "170", "171", "172", "173", "174", "175", "176", "177", "178", "179",
 ]
 
+# Pick any stable anchor you like for seeded determinism.
+# You can also remove this constant and require the caller to pass `today`.
+DE_DETERMINISM_ANCHOR_TODAY = date(2026, 1, 1)
+
 
 def _generate_de_phone(rng: random.Random) -> str:
     # Use fixed length to avoid edge-case validators; 11 digits after +49 is common and safe.
@@ -183,15 +187,19 @@ def _generate_de_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_de_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
+def _generate_de_dob(
+    rng: random.Random,
+    today: date,
+    min_age: int = 25,
+    max_age: int = 65
+) -> str:
+    birth_year = today.year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)
     return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
 
-def _validate_de_profile(profile: Dict[str, Any]) -> bool:
+def _validate_de_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for DE profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -206,7 +214,9 @@ def _validate_de_profile(profile: Dict[str, Any]) -> bool:
     - Street: Street name + house number format, supports German diacritics (ä, ö, ü, ß)
     """
     import re
-    from datetime import datetime, date
+    from datetime import datetime, date as _date
+    
+    today = today or _date.today()
     
     # Rule 1: Full Name - Latin + German diacritics + spaces, 2-50 characters
     full_name = str(profile.get("full_name", "")).strip()
@@ -214,8 +224,8 @@ def _validate_de_profile(profile: Dict[str, Any]) -> bool:
         return False
     
     # Regex: Latin alphabet + German diacritics + spaces
-    # German special chars: ä, ö, ü, ß (both uppercase and lowercase)
-    if not re.match(r'^[A-Za-zÄÖÜäöüß\s]{2,50}$', full_name):
+    # German special chars: ä, ö, ü, ß/ẞ (both uppercase and lowercase)
+    if not re.match(r'^[A-Za-zÄÖÜäöüßẞ\s]{2,50}$', full_name):
         return False
     
     # Rule 2: Name must match gender
@@ -253,6 +263,14 @@ def _validate_de_profile(profile: Dict[str, Any]) -> bool:
     
     parts = street_address.split()
     if len(parts) < 2:
+        return False
+    
+    # Validate house number: digits-only, 1-220 (matches generator)
+    house = parts[-1]
+    if not house.isdigit():
+        return False
+    house_int = int(house)
+    if not (1 <= house_int <= 220):
         return False
     
     street_name = " ".join(parts[:-1])  # all but house number
@@ -301,7 +319,6 @@ def _validate_de_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
         age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
         
         # Age must be between 18 and 100
@@ -323,13 +340,17 @@ def _validate_de_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_de_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_de_profile(seed: Optional[int] = None, today: Optional[date] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
     - Same seed => same output 100%
     - No seed => random but still always passes validation
     """
     rng = random.Random(seed)
+
+    # Freeze 'today' for seeded determinism; keep real today for non-seeded randomness.
+    if today is None:
+        today = DE_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
 
     bundesland = rng.choice(list(DE_ADMIN.keys()))
     bundesland_data = DE_ADMIN[bundesland]
@@ -344,7 +365,7 @@ def generate_de_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     full_name = _generate_de_name(rng, gender)
 
     phone = _generate_de_phone(rng)
-    birthday = _generate_de_dob(rng, 25, 65)
+    birthday = _generate_de_dob(rng, today, 25, 65)
 
     street_number = rng.randint(1, 220)
     street_address = f"{street_name} {street_number}"
@@ -362,7 +383,7 @@ def generate_de_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         "postal_code": plz,
     }
 
-    if not _validate_de_profile(profile):
+    if not _validate_de_profile(profile, today=today):
         raise RuntimeError("DE profile generation failed validation unexpectedly.")
 
     return profile

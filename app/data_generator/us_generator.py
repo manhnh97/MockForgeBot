@@ -3,13 +3,19 @@ US-specific data generation logic.
 COUNTRY-ISOLATED GENERATOR - Uses real ZIP codes from uszipcode library.
 Ensures ZIP → City → State consistency and phone area code matches state.
 """
+import os
 import random
-from typing import Dict, Any, Optional
+import warnings
+from typing import Dict, Any, Optional, Tuple
 from datetime import date
+from functools import lru_cache
 
 from .base import (
     get_country_name,
 )
+
+# Base year for deterministic DOB generation
+BASE_YEAR = 2024
 
 # Try to import uszipcode
 # Note: uszipcode has compatibility issues with sqlalchemy_mate
@@ -24,10 +30,13 @@ except (ImportError, AttributeError) as e:
 except Exception as e:
     # Catch any other unexpected errors during import (e.g., version incompatibilities)
     # Log the error but don't crash - the generator will work without uszipcode
-    import warnings
     warnings.warn(f"Failed to import uszipcode: {e}. US generator will work with limited functionality.")
     USZIPCODE_AVAILABLE = False
     SearchEngine = None
+
+# Mode switch: Use uszipcode library or synthetic deterministic mode
+# Set US_USE_USZIPCODE=0 to force synthetic mode (deterministic across environments)
+USE_USZIPCODE = USZIPCODE_AVAILABLE and os.getenv("US_USE_USZIPCODE", "1") == "1"
 
 # US Area codes by state (2-letter abbreviation)
 # Focus on major states first, can expand later
@@ -363,10 +372,9 @@ def _generate_us_phone(rng: random.Random, state: str) -> str:
     
     return f"+1{area_code}{exchange}{number}"
 
-def _generate_us_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    """Generate date of birth in YYYY-MM-DD format."""
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
+def _generate_us_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, reference_year: int = BASE_YEAR) -> str:
+    """Generate date of birth in YYYY-MM-DD format (deterministic based on reference_year)."""
+    birth_year = reference_year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)  # Use 28 to avoid month-end issues
     return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
@@ -391,25 +399,59 @@ def _generate_us_street_address(rng: random.Random) -> str:
         break
     
     # Build address: ~30% chance to add Unit/Apt for "human-ness"
+    # Note: No comma to match validator regex (allows spaces, #, but not commas)
     if rng.random() < 0.3:
         unit_types = ["Apt", "Unit", "Suite", "#"]
         unit_type = rng.choice(unit_types)
         unit_number = rng.randint(1, 500)
-        return f"{street_number} {street_name}, {unit_type} {unit_number}"
+        return f"{street_number} {street_name} {unit_type} {unit_number}"
     else:
         return f"{street_number} {street_name}"
 
 
+# Cached SearchEngine instance (singleton pattern for performance)
+_US_SEARCH_ENGINE = None
+
+def _get_us_search_engine():
+    """Get or create cached SearchEngine instance."""
+    global _US_SEARCH_ENGINE
+    if _US_SEARCH_ENGINE is None and USZIPCODE_AVAILABLE and SearchEngine:
+        try:
+            _US_SEARCH_ENGINE = SearchEngine(simple_zipcode=True)
+        except Exception:
+            return None
+    return _US_SEARCH_ENGINE
+
 def _lookup_zip_info(zip_code: str) -> Optional[Dict[str, str]]:
     """
-    Lookup ZIP code using uszipcode library.
+    Lookup ZIP code using uszipcode library (with LRU cache for performance).
     Returns dict with 'state', 'city' or None if not found.
+    
+    Normalizes ZIP code to 5 digits (0-padded) for consistent cache keys.
     """
-    if not USZIPCODE_AVAILABLE or not SearchEngine:
+    if not USZIPCODE_AVAILABLE:
         return None
     
+    # Normalize ZIP code to 5 digits (0-padded) for consistent cache keys
     try:
-        search = SearchEngine(simple_zipcode=True)
+        zip_int = int(zip_code)
+        zip_code_normalized = f"{zip_int:05d}"
+    except (ValueError, TypeError):
+        return None
+    
+    # Use normalized ZIP code for cache lookup
+    return _lookup_zip_info_cached(zip_code_normalized)
+
+
+@lru_cache(maxsize=50000)
+def _lookup_zip_info_cached(zip_code: str) -> Optional[Dict[str, str]]:
+    """
+    Internal cached lookup function (expects normalized 5-digit ZIP code).
+    """
+    try:
+        search = _get_us_search_engine()
+        if not search:
+            return None
         z = search.by_zipcode(zip_code)
         
         if z and z.state and z.major_city:
@@ -422,7 +464,7 @@ def _lookup_zip_info(zip_code: str) -> Optional[Dict[str, str]]:
     
     return None
 
-def generate_us_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_us_profile(seed: Optional[int] = None, reference_year: Optional[int] = None) -> Dict[str, Any]:
     """
     Generate a complete US profile following strict validation.
     Flow: Pick ZIP → Lookup city/state → Validate → Generate
@@ -431,13 +473,25 @@ def generate_us_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     Deterministic generator:
     - Same seed => same output 100%
     - No seed => random but still always passes validation
+    
+    Args:
+        seed: Random seed for deterministic generation
+        reference_year: Base year for DOB calculation (default: BASE_YEAR=2024)
     """
     rng = random.Random(seed)
+    ref_year = BASE_YEAR if reference_year is None else int(reference_year)
+    
+    # Mode switch: Use synthetic deterministic mode if USE_USZIPCODE is False
+    if not USE_USZIPCODE:
+        # Synthetic mode: Use city-ZIP mappings directly (deterministic across environments)
+        return _generate_us_profile_synthetic(rng, ref_year)
+    
+    # Real mode: Try uszipcode lookup with fallback
     max_attempts = 50  # Try up to 50 times to find valid ZIP
     
     for attempt in range(max_attempts):
-        # Step 1: Pick random ZIP code (10000-99999)
-        zip_code = str(rng.randint(10000, 99999))
+        # Step 1: Pick random ZIP code (0-99999, formatted with leading zeros)
+        zip_code = f"{rng.randint(0, 99999):05d}"
         
         # Step 2: Lookup ZIP → city + state
         zip_info = _lookup_zip_info(zip_code)
@@ -481,8 +535,8 @@ def generate_us_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         # Step 7: Pick phone area code ∈ state
         phone = _generate_us_phone(rng, state)
         
-        # Step 8: Pick DOB (age 25-65)
-        birthday = _generate_us_dob(rng, 25, 65)
+        # Step 8: Pick DOB (age 25-65, deterministic)
+        birthday = _generate_us_dob(rng, 25, 65, reference_year=ref_year)
         
         # Step 9: Generate street address (legit > 9/10 requirements)
         street_address = _generate_us_street_address(rng)
@@ -505,7 +559,15 @@ def generate_us_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         if _validate_us_profile(profile):
             return profile
     
-    # If all attempts failed (fallback using state ZIP ranges with known city mappings)
+    # If all attempts failed, use synthetic fallback
+    return _generate_us_profile_synthetic(rng, ref_year)
+
+
+def _generate_us_profile_synthetic(rng: random.Random, ref_year: int) -> Dict[str, Any]:
+    """
+    Generate US profile using synthetic deterministic datasets (city-ZIP mappings).
+    This mode ensures same seed => same output across all environments.
+    """
     # Use known city-ZIP mappings to ensure coherence
     # CRITICAL: ZIP codes must match city exactly (e.g., Portland, ME = 04101-04115, not 03915)
     # Use shared city-ZIP mappings function
@@ -558,8 +620,8 @@ def generate_us_profile(seed: Optional[int] = None) -> Dict[str, Any]:
             city = city_fallbacks.get(state, "Unknown")
             actual_state = state
     else:
-        # Last resort: random ZIP with fallback city
-        zip_code = f"{rng.randint(10000, 99999):05d}"
+        # Last resort: random ZIP with fallback city (with leading zeros support)
+        zip_code = f"{rng.randint(0, 99999):05d}"
         city_fallbacks = {
             "IN": "Indianapolis", "TX": "Houston", "CA": "Los Angeles", "NY": "New York",
             "FL": "Miami", "IL": "Chicago", "PA": "Philadelphia", "OH": "Columbus",
@@ -587,11 +649,91 @@ def generate_us_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         "city": city,
         "state_or_region": actual_state,
         "gender": gender,
-        "birthday": _generate_us_dob(rng, 25, 65),
+        "birthday": _generate_us_dob(rng, 25, 65, reference_year=ref_year),
         "phone": _generate_us_phone(rng, actual_state),
         "street_address": _generate_us_street_address(rng),
         "postal_code": zip_code,
     }
+
+
+def _validate_us_datasets_consistency() -> Tuple[bool, list[str]]:
+    """
+    Validate consistency and invariants for US datasets.
+    
+    Checks:
+    - US_AREA_CODES: 3-digit area codes, unique per state list
+    - city_zip_mappings: Valid ranges, within US_STATE_ZIP_RANGES[state] if applicable
+    - US_STATE_ZIP_RANGES: Valid ranges, no exact duplicates
+    
+    Returns:
+        (is_consistent, list_of_errors): Tuple of consistency status and error messages
+    """
+    errors = []
+    
+    # Check 1: US_AREA_CODES - area codes should be 3 digits, unique per state
+    for state, area_codes in US_AREA_CODES.items():
+        if not area_codes:
+            errors.append(f"State '{state}' has no area codes defined")
+            continue
+        
+        seen_codes = set()
+        for area_code in area_codes:
+            if len(area_code) != 3 or not area_code.isdigit():
+                errors.append(f"State '{state}' has invalid area code '{area_code}' (must be 3 digits)")
+            if area_code in seen_codes:
+                errors.append(f"State '{state}' has duplicate area code '{area_code}'")
+            seen_codes.add(area_code)
+    
+    # Check 2: city_zip_mappings - ranges should be valid (min <= max)
+    city_zip_mappings = _get_city_zip_mappings()
+    for state, cities in city_zip_mappings.items():
+        if state not in US_AREA_CODES:
+            errors.append(f"city_zip_mappings: State '{state}' not in US_AREA_CODES")
+        
+        for city, zip_ranges in cities.items():
+            for zip_min, zip_max in zip_ranges:
+                if zip_min > zip_max:
+                    errors.append(
+                        f"city_zip_mappings: Invalid range ({zip_min}, {zip_max}) for "
+                        f"city '{city}' in state '{state}'"
+                    )
+                if zip_min < 0 or zip_max > 99999:
+                    errors.append(
+                        f"city_zip_mappings: ZIP range ({zip_min}, {zip_max}) out of bounds "
+                        f"for city '{city}' in state '{state}'"
+                    )
+    
+    # Check 3: US_STATE_ZIP_RANGES - ranges should be valid, no exact duplicates
+    seen_ranges = {}  # state -> set of (min, max) tuples
+    for state, zip_ranges in US_STATE_ZIP_RANGES.items():
+        if state not in US_AREA_CODES:
+            errors.append(f"US_STATE_ZIP_RANGES: State '{state}' not in US_AREA_CODES")
+        
+        if state not in seen_ranges:
+            seen_ranges[state] = set()
+        
+        for zip_min, zip_max in zip_ranges:
+            if zip_min > zip_max:
+                errors.append(
+                    f"US_STATE_ZIP_RANGES: Invalid range ({zip_min}, {zip_max}) for state '{state}'"
+                )
+            if zip_min < 0 or zip_max > 99999:
+                errors.append(
+                    f"US_STATE_ZIP_RANGES: ZIP range ({zip_min}, {zip_max}) out of bounds "
+                    f"for state '{state}'"
+                )
+            
+            range_tuple = (zip_min, zip_max)
+            if range_tuple in seen_ranges[state]:
+                errors.append(
+                    f"US_STATE_ZIP_RANGES: Duplicate range ({zip_min}, {zip_max}) for state '{state}'"
+                )
+            seen_ranges[state].add(range_tuple)
+    
+    # Sort errors for deterministic output in CI
+    errors.sort()
+    return len(errors) == 0, errors
+
 
 # Export aliases for compatibility with __init__.py
 US_STATE_AREA_CODES = US_AREA_CODES
@@ -603,7 +745,7 @@ US_STATE_ABBREVIATIONS = list(US_AREA_CODES.keys())
 US_STATE_ZIP_RANGES = {
     "CA": [(90000, 96199)],  # California
     "NY": [(10000, 14999)],  # New York
-    "TX": [(75000, 79999), (77000, 79999)],  # Texas
+    "TX": [(75000, 79999)],  # Texas
     "FL": [(32000, 34999)],  # Florida
     "IL": [(60000, 62999)],  # Illinois
     "PA": [(15000, 19999)],  # Pennsylvania
@@ -615,7 +757,7 @@ US_STATE_ZIP_RANGES = {
     "VA": [(22000, 24699)],  # Virginia
     "WA": [(98000, 99499)],  # Washington
     "AZ": [(85000, 86599)],  # Arizona
-    "MA": [(1000, 2799), (1000, 2799)],  # Massachusetts
+    "MA": [(1000, 2799)],  # Massachusetts
     "TN": [(37000, 38999)],  # Tennessee
     "IN": [(46000, 47999)],  # Indiana
     "MO": [(63000, 65999)],  # Missouri
@@ -653,3 +795,32 @@ US_STATE_ZIP_RANGES = {
     "WY": [(82000, 83199)],  # Wyoming
     "CT": [(6000, 6999)],  # Connecticut
 }
+
+# Validate US datasets consistency on module load (can be disabled via env var or -O flag)
+# Use __debug__ to disable in optimized mode (python -O)
+# Or set VALIDATE_DATASETS_ON_IMPORT=0 to disable
+# NOTE: Must be placed AFTER US_STATE_ZIP_RANGES is defined
+_VALIDATE_ON_IMPORT = (
+    __debug__ and os.getenv("VALIDATE_DATASETS_ON_IMPORT", "1") == "1"
+)
+
+if _VALIDATE_ON_IMPORT:
+    # Filter warnings to show only once per module to avoid spam on multiple imports
+    warnings.filterwarnings("once", category=RuntimeWarning, module=__name__)
+    
+    _DATASETS_CONSISTENCY_VALID, _DATASETS_CONSISTENCY_ERRORS = _validate_us_datasets_consistency()
+    if not _DATASETS_CONSISTENCY_VALID:
+        # Limit error message size for very large datasets (show top 10 + count)
+        # Errors are already sorted by _validate_us_datasets_consistency() for deterministic output
+        error_display = _DATASETS_CONSISTENCY_ERRORS
+        if len(_DATASETS_CONSISTENCY_ERRORS) > 10:
+            error_display = _DATASETS_CONSISTENCY_ERRORS[:10]
+            remaining = len(_DATASETS_CONSISTENCY_ERRORS) - 10
+            error_display.append(f"... and {remaining} more error(s)")
+        
+        warnings.warn(
+            f"US datasets consistency validation failed with {len(_DATASETS_CONSISTENCY_ERRORS)} error(s):\n"
+            + "\n".join(f"  - {err}" for err in error_display),
+            RuntimeWarning,
+            stacklevel=2
+        )

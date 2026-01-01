@@ -8,7 +8,7 @@ PASS 100% (geo+format) + deterministic option.
 """
 import random
 from typing import Dict, Any, Optional
-from datetime import date
+from datetime import date, timedelta
 
 from .base import get_country_name
 
@@ -20,31 +20,31 @@ BR_ADMIN: Dict[str, Dict[str, Any]] = {
         "cep_ranges": [(1000, 5999)],
         "cities": {
             "São Paulo": {
-                "Avenida Paulista": 1310,
-                "Rua Augusta": 1301,
-                "Avenida Brigadeiro Faria Lima": 1410,
-                "Rua Oscar Freire": 1426,
-                "Avenida Rebouças": 1410,
+                "Avenida Paulista": "01310-000",
+                "Rua Augusta": "01301-000",
+                "Avenida Brigadeiro Faria Lima": "01410-000",
+                "Rua Oscar Freire": "01426-000",
+                "Avenida Rebouças": "01410-001",
             },
             "Campinas": {
-                "Avenida Norte-Sul": 1308,
-                "Rua Barão de Jaguara": 1301,
-                "Avenida Francisco Glicério": 1301,
+                "Avenida Norte-Sul": "01308-000",
+                "Rua Barão de Jaguara": "01301-001",
+                "Avenida Francisco Glicério": "01301-002",
             },
         },
     },
     "Rio de Janeiro": {
-        "cep_ranges": [(20000, 23999)],
+        "cep_ranges": [(20000, 28999)],
         "cities": {
             "Rio de Janeiro": {
-                "Avenida Atlântica": 22010,
-                "Rua do Ouvidor": 20040,
-                "Avenida Copacabana": 22020,
-                "Rua das Laranjeiras": 22240,
+                "Avenida Atlântica": "22010-000",
+                "Rua do Ouvidor": "20040-000",
+                "Avenida Copacabana": "22020-000",
+                "Rua das Laranjeiras": "22240-000",
             },
             "Niterói": {
-                "Avenida Ernani do Amaral Peixoto": 24020,
-                "Rua da Conceição": 24020,
+                "Avenida Ernani do Amaral Peixoto": "24020-000",
+                "Rua da Conceição": "24020-001",
             },
         },
     },
@@ -52,9 +52,9 @@ BR_ADMIN: Dict[str, Dict[str, Any]] = {
         "cep_ranges": [(30000, 31999)],
         "cities": {
             "Belo Horizonte": {
-                "Avenida Afonso Pena": 30130,
-                "Rua da Bahia": 30160,
-                "Avenida do Contorno": 30110,
+                "Avenida Afonso Pena": "30130-000",
+                "Rua da Bahia": "30160-000",
+                "Avenida do Contorno": "30110-000",
             },
         },
     },
@@ -62,9 +62,9 @@ BR_ADMIN: Dict[str, Dict[str, Any]] = {
         "cep_ranges": [(90000, 91999)],
         "cities": {
             "Porto Alegre": {
-                "Avenida Borges de Medeiros": 90020,
-                "Rua dos Andradas": 90020,
-                "Avenida Ipiranga": 90000,
+                "Avenida Borges de Medeiros": "90020-000",
+                "Rua dos Andradas": "90020-001",
+                "Avenida Ipiranga": "90000-000",
             },
         },
     },
@@ -93,10 +93,7 @@ BR_NAMES = {
 BR_MOBILE_PREFIX = "9"
 
 
-def _generate_br_cep(rng: random.Random, cep_base: int) -> str:
-    """Generate Brazilian CEP: 5 digits + hyphen + 3 digits"""
-    suffix = rng.randint(0, 999)
-    return f"{cep_base:05d}-{suffix:03d}"
+# Removed _generate_br_cep - CEPs are now exact per street
 
 
 def _generate_br_phone(rng: random.Random) -> str:
@@ -114,15 +111,26 @@ def _generate_br_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last1} {last2}"
 
 
-def _generate_br_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+def _safe_year_shift(d: date, years: int) -> date:
+    """Safely shift a date by N years, handling Feb 29 edge cases."""
+    y = d.year + years
+    try:
+        return d.replace(year=y)
+    except ValueError:
+        return d.replace(year=y, day=28)  # Feb 29 -> Feb 28
 
 
-def _validate_br_profile(profile: Dict[str, Any]) -> bool:
+def _generate_br_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, today: Optional[date] = None) -> str:
+    """Generate DOB ensuring age is strictly in [min_age, max_age] range."""
+    today = today or date.today()
+    earliest = _safe_year_shift(today, -(max_age + 1)) + timedelta(days=1)
+    latest = _safe_year_shift(today, -min_age)
+    span = (latest - earliest).days
+    dob = earliest + timedelta(days=rng.randint(0, span))  # inclusive
+    return dob.strftime("%Y-%m-%d")
+
+
+def _validate_br_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for BR profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -203,20 +211,28 @@ def _validate_br_profile(profile: Dict[str, Any]) -> bool:
     
     # Rule 6: Postal Code (CEP) - Format NNNNN-NNN (5 digits + hyphen + 3 digits)
     cep = str(profile.get("postal_code", "")).strip()
-    if len(cep) != 9 or cep[5] != "-":
+    
+    # Normalize: accept NNNNNNNN too (without hyphen)
+    if "-" not in cep:
+        if len(cep) == 8 and cep.isdigit():
+            cep = f"{cep[:5]}-{cep[5:]}"
+        else:
+            return False
+    
+    # Validate format: must be NNNNN-NNN
+    if not re.match(r"^\d{5}-\d{3}$", cep):
         return False
     
-    parts = cep.split("-")
-    if len(parts) != 2 or len(parts[0]) != 5 or len(parts[1]) != 3:
+    # Rule 7: CEP must match street exactly
+    expected_cep = city_data[street_name]
+    if cep != expected_cep:
         return False
     
-    if not parts[0].isdigit() or not parts[1].isdigit():
-        return False
-    
-    # Rule 7: CEP base (first 5 digits) must match street
-    expected_cep_base = city_data[street_name]
-    cep_base = int(parts[0])
-    if cep_base != expected_cep_base:
+    # Optional: range-check base (first 5 digits)
+    cep_base = int(cep[:5])
+    state_data = BR_ADMIN[state]
+    cep_ranges = state_data["cep_ranges"]
+    if not any(lo <= cep_base <= hi for lo, hi in cep_ranges):
         return False
     
     # Rule 8: Phone - Must be +55 + DDD (2 digits) + 9xxxxxxxx (9 digits)
@@ -248,7 +264,7 @@ def _validate_br_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
+        today = today or date.today()
         age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
         
         # Age must be between 18 and 100
@@ -270,11 +286,12 @@ def _validate_br_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_br_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_br_profile(seed: Optional[int] = None, today: Optional[date] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
     - Same seed => same output 100%
     - No seed => random but still always passes validation
+    - Pass today for deterministic date-dependent fields (DOB, age validation)
     """
     rng = random.Random(seed)
 
@@ -285,14 +302,13 @@ def generate_br_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     city_data = state_data["cities"][city]
 
     street_name = rng.choice(list(city_data.keys()))
-    cep_base = city_data[street_name]
-    cep = _generate_br_cep(rng, cep_base)
+    cep = city_data[street_name]  # exact, no variation
 
     gender = rng.choice(["male", "female"])
     full_name = _generate_br_name(rng, gender)
 
     phone = _generate_br_phone(rng)
-    birthday = _generate_br_dob(rng, 25, 65)
+    birthday = _generate_br_dob(rng, 25, 65, today=today)
 
     street_number = rng.randint(1, 9999)
     street_address = f"{street_name}, {street_number}"
@@ -310,7 +326,7 @@ def generate_br_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         "postal_code": cep,
     }
 
-    if not _validate_br_profile(profile):
+    if not _validate_br_profile(profile, today=today):
         raise RuntimeError("BR profile generation failed validation unexpectedly.")
 
     return profile

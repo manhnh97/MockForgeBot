@@ -2,16 +2,21 @@
 India (IN) specific data generation logic.
 PASS 100% (geo+format) + deterministic option.
 - COUNTRY-ISOLATED (no mixing states/cities/streets)
-- City/Street -> exact PIN (no +/- variation)
+- City -> street (from city map); Street -> exact PIN
 - Exact street match (no substring)
-- Deterministic via seed (same seed => same output)
+- Deterministic via seed (same seed + reference_year => same output)
 """
+import os
 import random
 import re
-from typing import Dict, Any, Optional
+import warnings
+from typing import Dict, Any, Optional, Tuple
 from datetime import date
 
 from .base import get_country_name
+
+# Base year for deterministic DOB generation
+BASE_YEAR = 2024
 
 
 # NOTE:
@@ -160,9 +165,26 @@ def _generate_in_name(rng: random.Random, gender: str) -> str:
     return f"{first_name} {last_name}"
 
 
-def _generate_in_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
+def _generate_in_dob(
+    rng: random.Random,
+    min_age: int = 25,
+    max_age: int = 65,
+    reference_year: Optional[int] = None,
+) -> str:
+    """
+    Generate Indian date of birth (deterministic based on reference_year).
+    
+    Args:
+        rng: Random number generator
+        min_age: Minimum age (default: 25)
+        max_age: Maximum age (default: 65)
+        reference_year: Reference year for age calculation (default: BASE_YEAR for deterministic output)
+    
+    Returns:
+        Date of birth in YYYY-MM-DD format
+    """
+    ref_year = reference_year or BASE_YEAR
+    birth_year = ref_year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)
     return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
@@ -245,6 +267,10 @@ def _validate_in_profile(profile: Dict[str, Any]) -> bool:
     if not street_address:
         return False
     
+    # Enforce street_address contract: "{house} {street}, {locality}, {city}, {state}"
+    if not re.match(r"^\d{1,4}\s+[^,]+,\s+[^,]+,\s+[^,]+,\s+[^,]+$", street_address):
+        return False
+    
     street = _extract_street_from_address(street_address)
     if not street:
         return False
@@ -302,13 +328,21 @@ def _validate_in_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_in_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_in_profile(seed: Optional[int] = None, reference_year: Optional[int] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
-    - Same seed => same output 100%
+    - Same seed + reference_year => same output 100%
     - Always passes _validate_in_profile
+    
+    Args:
+        seed: Random seed for deterministic generation
+        reference_year: Base year for DOB calculation (default: BASE_YEAR=2024 for deterministic output)
+    
+    Returns:
+        Dictionary containing generated Indian profile data
     """
     rng = random.Random(seed)
+    ref_year = BASE_YEAR if reference_year is None else int(reference_year)
 
     state = rng.choice(list(IN_ADMIN.keys()))
     city = rng.choice(list(IN_ADMIN[state]["cities"].keys()))
@@ -319,7 +353,7 @@ def generate_in_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     gender = rng.choice(["male", "female"])
     full_name = _generate_in_name(rng, gender)
     phone = _generate_in_phone(rng)
-    birthday = _generate_in_dob(rng, 25, 65)
+    birthday = _generate_in_dob(rng, 25, 65, reference_year=ref_year)
 
     # IMPORTANT: Keep a strict, parseable format for exact street matching:
     # "{house} {street}, {locality}, {city}, {state}"
@@ -345,6 +379,128 @@ def generate_in_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         raise RuntimeError("IN profile generation failed validation unexpectedly.")
 
     return profile
+
+
+def _validate_in_admin_consistency() -> Tuple[bool, list[str]]:
+    """
+    Validate consistency and invariants for IN_ADMIN data structure.
+    
+    Checks:
+    - States have non-empty cities
+    - Cities have non-empty streets
+    - PINs are integers in valid range (100000-999999 for 6-digit format)
+    - No duplicate street keys within same city
+    - No duplicate PINs within same city (optional warning)
+    - Data structure is valid (nested dicts)
+    
+    Returns:
+        (is_consistent, list_of_errors): Tuple of consistency status and error messages
+    """
+    errors = []
+    all_states = set()
+    all_cities = {}  # city -> state for uniqueness check
+    
+    for state_name, state_data in IN_ADMIN.items():
+        # Check: State name uniqueness
+        if state_name in all_states:
+            errors.append(f"Duplicate state name: '{state_name}'")
+        all_states.add(state_name)
+        
+        # Check: State has cities
+        cities = state_data.get("cities", {})
+        if not cities:
+            errors.append(f"State '{state_name}' has no cities defined")
+            continue
+        
+        if not isinstance(cities, dict):
+            errors.append(f"State '{state_name}' has invalid cities structure")
+            continue
+        
+        # Check all cities in this state
+        for city_name, city_data in cities.items():
+            # Check: City name uniqueness across states
+            if city_name in all_cities:
+                existing_state = all_cities[city_name]
+                errors.append(
+                    f"Duplicate city name '{city_name}': found in both "
+                    f"state '{existing_state}' and state '{state_name}'"
+                )
+            else:
+                all_cities[city_name] = state_name
+            
+            # Check: City has streets
+            if not isinstance(city_data, dict):
+                errors.append(
+                    f"City '{city_name}' in state '{state_name}' has invalid structure"
+                )
+                continue
+            
+            if not city_data:
+                errors.append(
+                    f"City '{city_name}' in state '{state_name}' has no streets defined"
+                )
+                continue
+            
+            # Check each street and PIN
+            seen_streets = set()
+            seen_pins = {}  # pin -> street for duplicate detection
+            
+            for street_name, pin_value in city_data.items():
+                # Check: Street name uniqueness within city
+                if street_name in seen_streets:
+                    errors.append(
+                        f"Duplicate street name '{street_name}' in city '{city_name}' "
+                        f"(state '{state_name}')"
+                    )
+                seen_streets.add(street_name)
+                
+                # Check: PIN is integer
+                if not isinstance(pin_value, int):
+                    errors.append(
+                        f"Invalid PIN type for street '{street_name}' in city '{city_name}' "
+                        f"(state '{state_name}'): expected int, got {type(pin_value).__name__}"
+                    )
+                    continue
+                
+                # Check: PIN is in valid range (100000-999999 for 6-digit format)
+                if pin_value < 100000 or pin_value > 999999:
+                    errors.append(
+                        f"Invalid PIN '{pin_value}' for street '{street_name}' in city '{city_name}' "
+                        f"(state '{state_name}'): must be 100000-999999 (6-digit format)"
+                    )
+                
+                # Check: Duplicate PIN within same city (warning, not error)
+                if pin_value in seen_pins:
+                    existing_street = seen_pins[pin_value]
+                    errors.append(
+                        f"Duplicate PIN '{pin_value}' in city '{city_name}' (state '{state_name}'): "
+                        f"found for both street '{existing_street}' and street '{street_name}'"
+                    )
+                else:
+                    seen_pins[pin_value] = street_name
+    
+    # Sort errors for deterministic output in CI
+    errors.sort()
+    return len(errors) == 0, errors
+
+
+# Validate IN_ADMIN consistency on module load (can be disabled via env var or -O flag)
+# Use __debug__ to disable in optimized mode (python -O)
+# Or set VALIDATE_DATASETS_ON_IMPORT=0 to disable
+_VALIDATE_ON_IMPORT = (
+    __debug__ and os.getenv("VALIDATE_DATASETS_ON_IMPORT", "1") == "1"
+)
+
+if _VALIDATE_ON_IMPORT:
+    _ADMIN_CONSISTENCY_VALID, _ADMIN_CONSISTENCY_ERRORS = _validate_in_admin_consistency()
+    if not _ADMIN_CONSISTENCY_VALID:
+        # Errors are already sorted by _validate_in_admin_consistency() for deterministic output
+        error_msg = "\n".join(_ADMIN_CONSISTENCY_ERRORS)
+        warnings.warn(
+            f"IN_ADMIN dataset validation failed with {len(_ADMIN_CONSISTENCY_ERRORS)} error(s):\n{error_msg}",
+            UserWarning,
+            stacklevel=2,
+        )
 
 
 # Export PIN ranges for compatibility (computed from exact street PINs)

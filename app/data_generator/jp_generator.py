@@ -7,16 +7,23 @@ PASS 100% (geo+format) + deterministic option.
 - Deterministic via seed (same seed => same output)
 - Phone: +81(70/80/90)xxxxxxxx (10 digits after +81)
 """
+import os
 import random
 import re
-from typing import Dict, Any, Optional
+import warnings
+from typing import Dict, Any, Optional, Tuple
 from datetime import date
 
 from .base import get_country_name
 
+# Base year for deterministic DOB generation
+BASE_YEAR = 2024
 
-# Prefecture -> City/Ward -> Area -> Exact ZIP (7 digits)
+
+# Prefecture -> City/Ward -> Area -> Exact ZIP (stored as int, 5-7 digits)
 # NOTE: ZIPs here are plausible samples for testing (not guaranteed street-level).
+# ZIP stored as int; may be 5-7 digits (e.g., Hokkaido uses 5-6 digits);
+# formatter pads to 7 digits for display format XXX-XXXX.
 JP_ADMIN: Dict[str, Dict[str, Any]] = {
     "東京都": {
         "cities": {
@@ -293,6 +300,10 @@ JP_NAMES = {
 # Mobile (international): +81 70/80/90 + 8 digits (10 digits after +81)
 JP_PHONE_PREFIX = ["70", "80", "90"]
 
+# Regex for Japanese names: Kanji, Hiragana, Katakana, plus common name characters
+# 々 (U+3005, odoriji), ー (U+30FC, long vowel), ・ (U+30FB, middle dot)
+_JP_NAME_RE = re.compile(r"^[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3005\u30FC\u30FB\s]{2,10}$")
+
 
 def _format_jp_zip(zip7: int) -> str:
     s = f"{zip7:07d}"
@@ -314,9 +325,9 @@ def _generate_jp_name(rng: random.Random, gender: str) -> str:
     return f"{last_name} {first_name}"
 
 
-def _generate_jp_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
+def _generate_jp_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, reference_year: int = BASE_YEAR) -> str:
+    """Generate date of birth in YYYY-MM-DD format (deterministic based on reference_year)."""
+    birth_year = reference_year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)
     return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
@@ -350,21 +361,10 @@ def _validate_jp_profile(profile: Dict[str, Any]) -> bool:
     from datetime import datetime, date
     
     # Rule 1: Full Name - CJK characters (Kanji, Hiragana, Katakana), 2-10 characters
+    # Includes common name characters: 々 (odoriji), ー (long vowel), ・ (middle dot)
     full_name = str(profile.get("full_name", "")).strip()
-    if len(full_name) < 2 or len(full_name) > 10:
+    if not _JP_NAME_RE.match(full_name):
         return False
-    
-    # Check if all characters are CJK (Kanji, Hiragana, Katakana) or spaces
-    # Kanji: \u4E00-\u9FFF (CJK Unified Ideographs)
-    # Hiragana: \u3040-\u309F
-    # Katakana: \u30A0-\u30FF
-    for char in full_name:
-        if char == " ":
-            continue
-        if not (('\u4E00' <= char <= '\u9FFF') or  # Kanji
-                ('\u3040' <= char <= '\u309F') or  # Hiragana
-                ('\u30A0' <= char <= '\u30FF')):    # Katakana
-            return False
     
     # Rule 2: Name must match gender
     gender = str(profile.get("gender", "")).lower().strip()
@@ -398,9 +398,14 @@ def _validate_jp_profile(profile: Dict[str, Any]) -> bool:
     if not re.match(r"^\d{3}-\d{4}$", zip_code):
         return False
     
-    # Rule 6: Area must belong to city (EXACT, no substring)
+    # Rule 6: Street format - Must match "{area} {chome}-{ban}-{gou}" format
     street_address = str(profile.get("street_address", "")).strip()
     if not street_address:
+        return False
+    
+    # Enforce format: area name (non-whitespace) + space + chome-ban-gou (digits-digits-digits)
+    # chome: 1-5, ban: 1-20, gou: 1-30 (matching generator ranges)
+    if not re.match(r"^\S+\s+\d{1,2}-\d{1,3}-\d{1,3}$", street_address):
         return False
     
     area = _extract_area_from_address(street_address)
@@ -466,13 +471,18 @@ def _validate_jp_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_jp_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_jp_profile(seed: Optional[int] = None, reference_year: Optional[int] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
     - Same seed => same output 100%
     - Always passes _validate_jp_profile
+    
+    Args:
+        seed: Random seed for deterministic generation
+        reference_year: Base year for DOB calculation (default: BASE_YEAR=2024)
     """
     rng = random.Random(seed)
+    ref_year = BASE_YEAR if reference_year is None else int(reference_year)
 
     prefecture = rng.choice(list(JP_ADMIN.keys()))
     city = rng.choice(list(JP_ADMIN[prefecture]["cities"].keys()))
@@ -491,7 +501,7 @@ def generate_jp_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     gender = rng.choice(["male", "female"])
     full_name = _generate_jp_name(rng, gender)
     phone = _generate_jp_phone(rng)
-    birthday = _generate_jp_dob(rng, 25, 65)
+    birthday = _generate_jp_dob(rng, 25, 65, reference_year=ref_year)
 
     # Enforced format for exact parsing:
     chome = rng.randint(1, 5)
@@ -516,6 +526,136 @@ def generate_jp_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         raise RuntimeError("JP profile generation failed validation unexpectedly.")
 
     return profile
+
+
+def _validate_jp_admin_consistency() -> Tuple[bool, list[str]]:
+    """
+    Validate consistency and invariants for JP_ADMIN data structure.
+    
+    Checks:
+    - Prefectures have non-empty cities
+    - Cities have non-empty areas
+    - ZIP codes are valid integers in [0..9999999]
+    - Areas containing "駅" are flagged (will be rejected by validator)
+    - Duplicate ZIP codes within same city (warning only)
+    
+    Returns:
+        (is_consistent, list_of_errors): Tuple of consistency status and error messages
+    """
+    errors = []
+    warnings_list = []
+    
+    for prefecture_name, prefecture_data in JP_ADMIN.items():
+        # Check: Prefecture has cities
+        cities = prefecture_data.get("cities", {})
+        if not cities:
+            errors.append(f"Prefecture '{prefecture_name}' has no cities defined")
+            continue
+        
+        if not isinstance(cities, dict):
+            errors.append(f"Prefecture '{prefecture_name}' has invalid cities structure")
+            continue
+        
+        # Check all cities in this prefecture
+        for city_name, city_data in cities.items():
+            if not isinstance(city_data, dict):
+                errors.append(
+                    f"City '{city_name}' in prefecture '{prefecture_name}' has invalid data structure"
+                )
+                continue
+            
+            if not city_data:
+                errors.append(
+                    f"City '{city_name}' in prefecture '{prefecture_name}' has no areas defined"
+                )
+                continue
+            
+            # Track ZIP codes for duplicate check
+            city_zips = {}
+            
+            # Check all areas in this city
+            for area_name, zip_value in city_data.items():
+                # Check: ZIP is valid integer
+                if not isinstance(zip_value, int):
+                    errors.append(
+                        f"Area '{area_name}' in city '{city_name}' (prefecture '{prefecture_name}') "
+                        f"has invalid ZIP type: {type(zip_value)}"
+                    )
+                    continue
+                
+                # Check: ZIP is in valid range [0..9999999]
+                if zip_value < 0 or zip_value > 9999999:
+                    errors.append(
+                        f"Area '{area_name}' in city '{city_name}' (prefecture '{prefecture_name}') "
+                        f"has ZIP out of range: {zip_value}"
+                    )
+                    continue
+                
+                # Warning: Area contains "駅" (will be rejected by validator)
+                if "駅" in area_name:
+                    warnings_list.append(
+                        f"Area '{area_name}' in city '{city_name}' (prefecture '{prefecture_name}') "
+                        f"contains '駅' - will be rejected by validator rule"
+                    )
+                
+                # Check: Duplicate ZIP within same city
+                if zip_value in city_zips:
+                    warnings_list.append(
+                        f"Duplicate ZIP {zip_value} in city '{city_name}' (prefecture '{prefecture_name}'): "
+                        f"areas '{city_zips[zip_value]}' and '{area_name}'"
+                    )
+                else:
+                    city_zips[zip_value] = area_name
+    
+    # Sort errors and warnings for deterministic output in CI
+    errors.sort()
+    warnings_list.sort()
+    
+    # Combine errors and warnings (warnings are non-fatal but should be noted)
+    all_issues = errors + warnings_list
+    return len(errors) == 0, all_issues
+
+
+# Validate JP_ADMIN consistency on module load (can be disabled via env var or -O flag)
+# Use __debug__ to disable in optimized mode (python -O)
+# Or set VALIDATE_DATASETS_ON_IMPORT=0 to disable
+_VALIDATE_ON_IMPORT = (
+    __debug__ and os.getenv("VALIDATE_DATASETS_ON_IMPORT", "1") == "1"
+)
+
+if _VALIDATE_ON_IMPORT:
+    # Filter warnings to show only once per module to avoid spam on multiple imports
+    warnings.filterwarnings("once", category=RuntimeWarning, module=__name__)
+    
+    _ADMIN_CONSISTENCY_VALID, _ADMIN_CONSISTENCY_ERRORS = _validate_jp_admin_consistency()
+    if not _ADMIN_CONSISTENCY_VALID or _ADMIN_CONSISTENCY_ERRORS:
+        # Limit error message size for very large datasets (show top 10 + count)
+        # Errors are already sorted by _validate_jp_admin_consistency() for deterministic output
+        error_display = _ADMIN_CONSISTENCY_ERRORS
+        if len(_ADMIN_CONSISTENCY_ERRORS) > 10:
+            error_display = _ADMIN_CONSISTENCY_ERRORS[:10]
+            remaining = len(_ADMIN_CONSISTENCY_ERRORS) - 10
+            error_display.append(f"... and {remaining} more issue(s)")
+        
+        # Separate errors from warnings
+        errors_only = [e for e in _ADMIN_CONSISTENCY_ERRORS if not e.startswith("Area") and not e.startswith("Duplicate")]
+        if errors_only:
+            warnings.warn(
+                f"JP_ADMIN consistency validation failed with {len(errors_only)} error(s):\n"
+                + "\n".join(f"  - {err}" for err in error_display[:len(errors_only)]),
+                RuntimeWarning,
+                stacklevel=2
+            )
+        
+        # Show warnings separately (areas with 駅, duplicate ZIPs)
+        warnings_only = [e for e in _ADMIN_CONSISTENCY_ERRORS if e.startswith("Area") or e.startswith("Duplicate")]
+        if warnings_only:
+            warnings.warn(
+                f"JP_ADMIN consistency validation found {len(warnings_only)} warning(s):\n"
+                + "\n".join(f"  - {warn}" for warn in warnings_only[:10]),
+                RuntimeWarning,
+                stacklevel=2
+            )
 
 
 # Export ZIP ranges for compatibility (computed from exact area ZIPs)

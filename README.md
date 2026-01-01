@@ -11,14 +11,14 @@ A Telegram bot for generating realistic fake user profiles, credit cards, IBANs,
 - **70+ Country Support**: Dedicated generators for 70+ countries with country-specific formats
 - **Deterministic Generation**: Seed-based generation for reproducible results
 - **Schema-Valid Data**: All generated data follows country-specific validation rules
-- **AI-Powered**: Uses Ollama with qwen2.5:7b model for realistic data generation
+- **REST API**: FastAPI-based REST API for programmatic access (bots, web apps, etc.)
+- **Telegram Bot**: Original Telegram bot interface (optional)
 
 ## Requirements
 
 - Python 3.11+
-- Telegram Bot Token (from [@BotFather](https://t.me/botfather))
-- Telegram API ID and Hash (from [my.telegram.org](https://my.telegram.org))
-- Ollama server with qwen2.5:7b model (or compatible model)
+- For Telegram Bot: Telegram Bot Token, API ID and Hash (optional)
+- For API Mode: No additional requirements (can run standalone)
 
 ## Installation
 
@@ -55,9 +55,25 @@ LOG_DIR=logs
 ```
 
 3. Build and run with Docker Compose:
+
+**Option A: Run both API and Telegram Bot (default)**
 ```bash
 docker-compose up -d
 ```
+
+**Option B: Run API only**
+```bash
+docker-compose -f docker-compose.api-only.yml up -d
+```
+
+**Option C: Run Telegram Bot only**
+```bash
+docker-compose -f docker-compose.bot-only.yml up -d
+```
+
+**Access the API:**
+- API: http://localhost:8000
+- API Docs: http://localhost:8000/docs
 
 ### Manual Installation
 
@@ -66,21 +82,60 @@ docker-compose up -d
 pip install -r requirements.txt
 ```
 
-2. Set environment variables (or create `.env` file):
+2. (Optional) Set environment variables for Telegram Bot (or create `.env` file):
 ```bash
 export TELEGRAM_API_ID=your_api_id
 export TELEGRAM_API_HASH=your_api_hash
 export TELEGRAM_BOT_TOKEN=your_bot_token
-export AI_BASE_URL=http://localhost:11434
-export AI_MODEL=qwen2.5:7b
 export ADMIN_IDS=123456789
 ```
 
-3. Run the bot:
+3. Run the API server:
+```bash
+# Using the standalone script
+python run_api.py
+
+# Or using uvicorn directly
+uvicorn app.api:app --host 0.0.0.0 --port 8000
+```
+
+4. (Optional) Run the Telegram bot:
 ```bash
 cd app
 python bot.py
 ```
+
+## API Mode
+
+The application can run as a REST API server, allowing bots and other clients to connect via HTTP.
+
+### Quick Start (API Mode)
+
+1. Install dependencies:
+```bash
+pip install -r requirements.txt
+```
+
+2. Run the API server:
+```bash
+python run_api.py
+```
+
+3. Access the API:
+- API: http://localhost:8000
+- Interactive Docs (Swagger): http://localhost:8000/docs
+- Alternative Docs (ReDoc): http://localhost:8000/redoc
+
+### API Endpoints
+
+- `POST /api/v1/fake` - Generate fake user profile
+- `POST /api/v1/gen` - Generate credit card numbers
+- `GET /api/v1/bin/{bin_code}` - Look up BIN information
+- `POST /api/v1/iban` - Generate IBANs
+- `GET /api/v1/country/{search_term}` - Look up country information
+- `GET /api/v1/menu` - List all available endpoints
+
+See [API.md](API.md) for detailed API documentation.
 
 ## Configuration
 

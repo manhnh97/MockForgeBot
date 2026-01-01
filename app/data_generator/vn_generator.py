@@ -112,6 +112,8 @@ VN_NAMES: Dict[str, list] = {
 # Phone prefixes (international format, after +84)
 # Domestic mobile heads like 032..039 become +8432..+8439 (drop leading 0)
 # We'll store as international heads (2 digits for most mobile ranges)
+# NOTE: This is a supported prefixes subset for synthetic generation.
+# Real-world Vietnam may have additional mobile prefixes not listed here.
 # -----------------------------
 VN_MOBILE_PREFIX_INTL = [
     # Viettel: 32–39
@@ -126,7 +128,12 @@ VN_MOBILE_PREFIX_INTL = [
 ]
 
 # Honorifics to block ONLY when used as leading token (not as a given name like "Anh")
+# Pattern uses ^ anchor and IGNORECASE, so we can use .match() directly
 _LEADING_HONORIFIC_RE = re.compile(r"^(bác|chị|anh|chú|cô|dì|ông|bà|em|cháu)\b", re.IGNORECASE)
+
+# Base year for deterministic date generation (fixed to avoid time-dependent output)
+# Same seed will produce same DOB regardless of when code runs
+BASE_YEAR = 2024
 
 def _generate_vn_name(rng: random.Random, gender: str) -> str:
     """Generate Vietnamese name from dataset (Last + Given)."""
@@ -144,10 +151,22 @@ def _generate_vn_phone(rng: random.Random) -> str:
     rest = "".join(str(rng.randint(0, 9)) for _ in range(7))
     return f"+84{head}{rest}"
 
-def _generate_vn_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    """Generate date of birth in YYYY-MM-DD format."""
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
+def _generate_vn_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, reference_year: Optional[int] = None) -> str:
+    """
+    Generate Vietnam date of birth.
+    
+    Args:
+        rng: Random instance for deterministic generation
+        min_age: Minimum age (default: 25)
+        max_age: Maximum age (default: 65)
+        reference_year: Reference year for age calculation (default: BASE_YEAR for deterministic output)
+    
+    Returns:
+        Birthday string in YYYY-MM-DD format
+    """
+    if reference_year is None:
+        reference_year = BASE_YEAR
+    birth_year = reference_year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)
     return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
@@ -162,41 +181,58 @@ def _validate_vn_profile(profile: Dict[str, Any]) -> bool:
     - 6-digit postal codes (common representation)
     - Empty string or "000000" (many VN systems don't require postal codes)
     """
-    # Rule 1: Postal code validation (flexible for VN reality)
+    # Rule 1: Province must exist
+    province = str(profile.get("state_or_region", "")).strip()
+    if province not in VN_ADMIN:
+        return False
+
+    # Rule 2: District must belong to province
+    district = str(profile.get("city", "")).strip()
+    if district not in VN_ADMIN[province]["districts"]:
+        return False
+
+    # Rule 3: Postal code validation (flexible for VN reality)
     postal = str(profile.get("postal_code", "")).strip()
-    # Accept: empty, "000000", or valid 6-digit code
+    # Accept: empty, "000000", or valid 6-digit code within province range
     if postal:
         if postal == "000000":
             pass  # Accept placeholder
         elif len(postal) != 6 or not postal.isdigit():
             return False
+        else:
+            # Sanity check: postal code must be within province range
+            zip_min, zip_max = VN_ADMIN[province]["zip_range"]
+            postal_int = int(postal)
+            if not (zip_min <= postal_int <= zip_max):
+                return False
     # Empty postal code is also acceptable (many VN systems don't require it)
 
-    # Rule 2: Province must exist
-    province = str(profile.get("state_or_region", "")).strip()
-    if province not in VN_ADMIN:
-        return False
-
-    # Rule 3: District must belong to province
-    district = str(profile.get("city", "")).strip()
-    if district not in VN_ADMIN[province]["districts"]:
-        return False
-
-    # Rule 4: Street must belong to selected district (strict)
+    # Rule 4: Street must belong to selected district (strict exact match)
     street_address = str(profile.get("street_address", "")).strip()
     if not street_address:
         return False
 
     valid_streets = VN_ADMIN[province]["districts"][district]
-    # require that one of district's known street tokens appears in address
-    if not any(v.lower() in street_address.lower() for v in valid_streets):
-        return False
+    # Extract street token after "Đường " or "Phố " for exact match
+    # Generator format: "Số <n>, Đường <token>"
+    street_token_match = re.search(r"(?:Đường|Phố)\s+([^,\s]+(?:\s+[^,\s]+)*)", street_address, re.IGNORECASE)
+    if street_token_match:
+        extracted_token = street_token_match.group(1).strip()
+        # Exact match (case-insensitive) with valid streets
+        if not any(extracted_token.lower() == v.lower() for v in valid_streets):
+            return False
+    else:
+        # Fallback: if pattern doesn't match, check substring (for backward compatibility)
+        # but prefer exact match when possible
+        if not any(v.lower() in street_address.lower() for v in valid_streets):
+            return False
 
     # Rule 5: Name must not start with honorific tokens
     full_name = str(profile.get("full_name", "")).strip()
     if not full_name or len(full_name) < 2:
         return False
-    if _LEADING_HONORIFIC_RE.search(full_name.lower()):
+    # Use .match() since pattern has ^ anchor and IGNORECASE flag
+    if _LEADING_HONORIFIC_RE.match(full_name):
         return False
 
     # Rule 6: Phone must be +84 + 9 digits, and mobile head allowed
@@ -212,7 +248,7 @@ def _validate_vn_profile(profile: Dict[str, Any]) -> bool:
 
     return True
 
-def generate_vn_profile(seed: Optional[int] = None, include_postal_code: bool = True) -> Dict[str, Any]:
+def generate_vn_profile(seed: Optional[int] = None, include_postal_code: bool = True, reference_year: Optional[int] = None) -> Dict[str, Any]:
     """
     Generate a complete Vietnam profile following strict administrative hierarchy.
     Flow: Province -> District -> Street -> ZIP -> Phone -> Name
@@ -222,9 +258,12 @@ def generate_vn_profile(seed: Optional[int] = None, include_postal_code: bool = 
         include_postal_code: If True, generates 6-digit postal code.
                            If False, uses empty string (many VN systems don't require postal codes).
                            Default: True for backward compatibility.
+        reference_year: Reference year for age calculation (default: BASE_YEAR=2024 for deterministic output).
+                       When None, uses BASE_YEAR to ensure same seed produces same DOB regardless of when code runs.
 
-    Optional seed:
-    - If seed is provided, output is deterministic for that seed.
+    Deterministic generation:
+    - Same seed + reference_year => same output 100%
+    - No seed => random but still always passes validation
     """
     rng = random.Random(seed)
 
@@ -248,7 +287,7 @@ def generate_vn_profile(seed: Optional[int] = None, include_postal_code: bool = 
         full_name = _generate_vn_name(rng, gender)
 
         phone = _generate_vn_phone(rng)
-        birthday = _generate_vn_dob(rng, 25, 65)
+        birthday = _generate_vn_dob(rng, 25, 65, reference_year=reference_year)
 
         street_number = rng.randint(1, 999)
         # Common VN style: "Số <n> <Đường/Phố> <name>"
@@ -290,7 +329,7 @@ def generate_vn_profile(seed: Optional[int] = None, include_postal_code: bool = 
         "city": district,
         "state_or_region": province,
         "gender": "male",
-        "birthday": _generate_vn_dob(rng, 25, 65),
+        "birthday": _generate_vn_dob(rng, 25, 65, reference_year=reference_year),
         "phone": _generate_vn_phone(rng),
         "street_address": f"Số {rng.randint(1, 999)}, Đường {street_token}",
         "postal_code": postal_code,

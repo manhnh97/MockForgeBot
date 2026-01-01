@@ -213,8 +213,13 @@ def _generate_cn_name(gender: str) -> str:
     return "示例丽"      # 3 chars
 
 
-def _generate_cn_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
+def _generate_cn_dob(
+    rng: random.Random,
+    reference_date: date,
+    min_age: int = 25,
+    max_age: int = 65,
+) -> str:
+    current_year = reference_date.year
     birth_year = current_year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)
@@ -232,7 +237,7 @@ def _resolve_city_district(province_data: Dict[str, Any], city_field: str) -> Op
     return None
 
 
-def _validate_cn_profile(profile: Dict[str, Any]) -> bool:
+def _validate_cn_profile(profile: Dict[str, Any], reference_date: Optional[date] = None) -> bool:
     """
     Auto-reject rules for CN profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -317,10 +322,10 @@ def _validate_cn_profile(profile: Dict[str, Any]) -> bool:
     
     # Rule 8: Street - Must end with 号 and use a known street for district
     street_addr = str(profile.get("street_address", "")).strip()
-    if not street_addr.endswith("号"):
+    m = re.match(r"^(?P<street>.+?)(?P<num>\d{1,4})号$", street_addr)
+    if not m:
         return False
-    
-    if not any(street_addr.startswith(s) for s in district_data["streets"]):
+    if m.group("street") not in district_data["streets"]:
         return False
     
     # Rule 9: Birthday - ISO format (YYYY-MM-DD), valid date, age 18-100
@@ -331,7 +336,7 @@ def _validate_cn_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
+        today = reference_date or date.today()
         age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
         
         # Age must be between 18 and 100
@@ -353,7 +358,7 @@ def _validate_cn_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_cn_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_cn_profile(seed: Optional[int] = None, reference_date: Optional[date] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
     - Same seed => same output 100%
@@ -362,6 +367,7 @@ def generate_cn_profile(seed: Optional[int] = None) -> Dict[str, Any]:
       city = "{city}{district}"
     """
     rng = random.Random(seed)
+    ref_date = reference_date or (date(2025, 1, 1) if seed is not None else date.today())
 
     # Pick province -> city -> district
     province = rng.choice(list(CN_ADMIN.keys()))
@@ -382,7 +388,7 @@ def generate_cn_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     gender = rng.choice(["male", "female"])
     full_name = _generate_cn_name(gender)
     phone = _generate_cn_phone(rng)
-    birthday = _generate_cn_dob(rng, 25, 65)
+    birthday = _generate_cn_dob(rng, ref_date, 25, 65)
 
     profile = {
         "country_iso_code": "CN",
@@ -398,7 +404,7 @@ def generate_cn_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     }
 
     # Always ensure pass (hard fail if bug)
-    if not _validate_cn_profile(profile):
+    if not _validate_cn_profile(profile, reference_date=ref_date):
         raise RuntimeError("CN profile generation failed validation unexpectedly.")
 
     return profile

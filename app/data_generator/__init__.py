@@ -110,6 +110,11 @@ from .de_generator import (
     DE_POSTCODE_RANGES,
 )
 
+from .at_generator import (
+    generate_at_profile,
+    AT_POSTCODE_RANGES,
+)
+
 from .cz_generator import (
     generate_cz_profile,
     CZ_POSTCODE_RANGES,
@@ -138,6 +143,16 @@ from .gp_generator import (
 from .ca_generator import (
     generate_ca_profile,
     CA_POSTCODE_PREFIXES,
+)
+
+from .cy_generator import (
+    generate_cy_profile,
+    CY_POSTCODE_RANGES,
+)
+
+from .cl_generator import (
+    generate_cl_profile,
+    CL_POSTCODE_RANGES,
 )
 
 from .br_generator import (
@@ -420,12 +435,37 @@ from .ss_generator import (
     SS_POSTCODE_RANGES,
 )
 
+from .mm_generator import (
+    generate_mm_profile,
+    MM_POSTCODE_RANGES,
+)
+
+from .gr_generator import (
+    generate_gr_profile,
+    GR_POSTCODE_RANGES,
+)
+
+from .ua_generator import (
+    generate_ua_profile,
+    UA_POSTCODE_RANGES,
+)
+
+from .dz_generator import (
+    generate_dz_profile,
+    DZ_POSTCODE_RANGES,
+)
+
+from .ge_generator import (
+    generate_ge_profile,
+    GE_POSTCODE_RANGES,
+)
+
 # Main entry point
 def generate_python_fields(iso_code: str) -> Dict[str, Any]:
     """
     Generate Python-based fields for a user profile.
     Supports all ISO 3166-1 alpha-2 country codes.
-    Routes to country-specific generators for US, VN, KR, ES, TR, JP, GB, SG, IN, MY, HU, BD, AU, FR, DE, CZ, CN, HK, TW, GP, CA, BR, MX, IT, NL, PH, TH, PT, PL, SE, NZ, IE, SA, AE, ID, PK, AF, IR, IQ, IS, NG, OM, LB, BM, MW, JO, YE, MV, BE, LU, MT, ZW, SN, ML, TG, BZ, MZ, NA, BN, BT, HR, UZ, SI, UG, KZ, GT, SD, GH, AD, AL, MC, TV, ZM, LT, LV, MD, and SS.
+    Routes to country-specific generators for US, VN, KR, ES, TR, JP, GB, SG, IN, MY, HU, BD, AU, FR, DE, CZ, CN, HK, TW, GP, CA, CY, CL, BR, MX, IT, NL, PH, TH, PT, PL, SE, NZ, IE, SA, AE, ID, PK, AF, IR, IQ, IS, NG, OM, LB, BM, MW, JO, YE, MV, BE, LU, MT, ZW, SN, ML, TG, BZ, MZ, NA, BN, BT, HR, UZ, SI, UG, KZ, GT, SD, GH, AD, AL, MC, TV, ZM, LT, LV, MD, SS, MM, GR, UA, DZ, and GE.
     Uses generic generator for all other countries.
     
     Args:
@@ -470,12 +510,15 @@ def generate_python_fields(iso_code: str) -> Dict[str, Any]:
         "AU": generate_au_profile,
         "FR": generate_fr_profile,
         "DE": generate_de_profile,
+        "AT": generate_at_profile,
         "CZ": generate_cz_profile,
         "CN": generate_cn_profile,
         "HK": generate_hk_profile,
         "TW": generate_tw_profile,
         "GP": generate_gp_profile,
         "CA": generate_ca_profile,
+        "CY": generate_cy_profile,
+        "CL": generate_cl_profile,
         "BR": generate_br_profile,
         "MX": generate_mx_profile,
         "IT": generate_it_profile,
@@ -532,6 +575,11 @@ def generate_python_fields(iso_code: str) -> Dict[str, Any]:
         "LV": generate_lv_profile,
         "MD": generate_md_profile,
         "SS": generate_ss_profile,
+        "MM": generate_mm_profile,
+        "GR": generate_gr_profile,
+        "UA": generate_ua_profile,
+        "DZ": generate_dz_profile,
+        "GE": generate_ge_profile,
     }
     
     generator = _GENERATOR_MAP.get(iso_upper)
@@ -656,6 +704,12 @@ __all__ = [
     'generate_ad_profile',
     'generate_al_profile',
     'generate_mc_profile',
+    'generate_ss_profile',
+    'generate_mm_profile',
+    'generate_gr_profile',
+    'generate_ua_profile',
+    'generate_dz_profile',
+    'generate_ge_profile',
     'generate_full_name',
     'generate_gender',
     'generate_birthday',
@@ -745,5 +799,10 @@ __all__ = [
     'AD_POSTCODE_RANGES',
     'AL_POSTCODE_RANGES',
     'MC_POSTCODE_RANGES',
+    'MM_POSTCODE_RANGES',
+    'GR_POSTCODE_RANGES',
+    'UA_POSTCODE_RANGES',
+    'DZ_POSTCODE_RANGES',
+    'GE_POSTCODE_RANGES',
 ]
 

@@ -83,7 +83,23 @@ GP_ADMIN = {
 # We'll generate +590 + (690/691) + 6 digits
 GP_MOBILE_PREFIXES = ("690", "691")
 
-# Hard "marker" rules (keeps it clearly synthetic)
+# French names dataset for Guadeloupe (real-ish names compatible with letter-only validators)
+GP_NAMES = {
+    "male": [
+        "Jean", "Pierre", "Nicolas", "Thomas", "Alexandre", "Julien", "Mathieu",
+        "Kévin", "Anthony", "Loïc",
+    ],
+    "female": [
+        "Marie", "Camille", "Sophie", "Laura", "Chloé", "Julie", "Élodie",
+        "Anaïs", "Inès", "Léa",
+    ],
+    "last": [
+        "Laurent", "Bernard", "Durand", "Moreau", "Petit", "Rousseau", "Leroy",
+        "Fournier", "Giraud", "Dubois",
+    ],
+}
+
+# Hard "marker" rules (for tag validation if needed)
 _NAME_RE = re.compile(r"^[A-Z0-9_-]{3,32}$")
 
 
@@ -97,10 +113,11 @@ def _generate_gp_phone(rng: random.Random) -> str:
     return f"+590{prefix}{_digits(rng, 6)}"
 
 
-def _generate_gp_name(rng: random.Random, tag: str) -> str:
-    # Clearly synthetic; avoids "realistic" personal names
-    # Example: SYNTHETIC GP USER 042981
-    return f"{tag} GP USER {_digits(rng, 6)}"
+def _generate_gp_name(rng: random.Random, gender: str) -> str:
+    # Generate real-ish French names compatible with letter-only validators
+    first = rng.choice(GP_NAMES["male"] if gender == "male" else GP_NAMES["female"])
+    last = rng.choice(GP_NAMES["last"])
+    return f"{first} {last}"
 
 
 def _generate_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
@@ -118,25 +135,27 @@ def _normalize_street_only(street_address: str) -> str:
     return s
 
 
-def validate_gp_profile(profile: Dict[str, Any], tag: str) -> bool:
+def validate_gp_profile(profile: Dict[str, Any], tag: Optional[str] = None) -> bool:
     """
     Auto-reject rules for GP profiles.
     Returns True if profile is valid, False if should be rejected.
     
     Validation rules based on Guadeloupe standards:
-    - Full Name: Allows synthetic data (tagged) for QA, may contain numbers
-    - State: Guadeloupe has NO State - must be empty or "Guadeloupe" (for compatibility)
+    - Full Name: Real-ish French names (letters, diacritics, spaces, apostrophes, hyphens)
+      Compatible with strict "letters/spaces only" validators. If synthetic_id field is present,
+      it indicates the profile is synthetic data for QA purposes.
+    - State: Guadeloupe is a single overseas department (no states) - accepts empty or "Guadeloupe"
     - City/Commune: Must be in GP_ADMIN
     - Postal Code: 5 digits, must start with 971, must match commune exactly
     - Phone: +590 + mobile (690/691) + 6 digits = 9 digits total
     - Birthday: ISO format (YYYY-MM-DD), valid date, age 18-100
     - Street: Street name + house number format (may contain French diacritics)
     
-    NOTE: This generator creates synthetic data (tagged prefix, synthetic phone patterns).
+    NOTE: This generator creates synthetic data (synthetic_id field, synthetic phone patterns).
     For production use, consider adding validation to detect and reject synthetic patterns:
-    - Names containing tag prefix, USER, numbers
+    - Profiles with synthetic_id field present
     - Postal codes not starting with 971
-    - State field should be empty (Guadeloupe has no State)
+    - State field should be empty or "Guadeloupe" (Guadeloupe has no State)
     """
     from datetime import datetime, date
     
@@ -144,9 +163,14 @@ def validate_gp_profile(profile: Dict[str, Any], tag: str) -> bool:
     if profile.get("country_iso_code") != "GP":
         return False
     
-    # Rule 2: Tag (must appear in full_name for synthetic data)
+    # Rule 2: Full Name - Must be valid format (letters, diacritics, spaces, apostrophes, hyphens)
+    # Note: GP generator now uses real-ish names instead of tagged synthetic names
+    # If synthetic_id field is present, it indicates synthetic data for QA purposes
     full_name = str(profile.get("full_name", ""))
-    if tag not in full_name:
+    if not full_name or len(full_name) < 2:
+        return False
+    # Allow French diacritics, apostrophes, hyphens (for names like "Jean-Pierre", "O'Neill")
+    if not re.match(r'^[A-Za-zÀ-ÖØ-öø-ÿ\s\'-]{2,50}$', full_name):
         return False
     
     # Rule 3: City/Commune exists
@@ -229,13 +253,16 @@ def validate_gp_profile(profile: Dict[str, Any], tag: str) -> bool:
     return True
 
 
-def generate_gp_profile(*, seed: Optional[int] = None, tag: str) -> Dict[str, Any]:
+def generate_gp_profile(*, seed: Optional[int] = None, tag: Optional[str] = None) -> Dict[str, Any]:
     """
     Deterministic GP profile generator.
-    Produces schema- and format-valid data, but clearly synthetic via `tag`.
+    Produces schema- and format-valid data with real-ish French names.
+    Synthetic data is marked via synthetic_id field for QA purposes.
+    
+    Args:
+        seed: Optional random seed for deterministic generation
+        tag: Deprecated - kept for backward compatibility but no longer used
     """
-    if not _NAME_RE.fullmatch(tag):
-        raise ValueError("tag must be 3-32 chars, A-Z 0-9 _ - only (no spaces/accents).")
 
     rng = random.Random(seed)
 
@@ -246,20 +273,23 @@ def generate_gp_profile(*, seed: Optional[int] = None, tag: str) -> Dict[str, An
     street_number = rng.randint(1, 220)
     street_address = f"{street_number} {street_name}"
 
+    gender = rng.choice(["male", "female"])
+
     profile = {
         "country_iso_code": "GP",
         "country_name": get_country_name("GP"),
-        "full_name": _generate_gp_name(rng, tag),
+        "full_name": _generate_gp_name(rng, gender),
         "city": commune,
-        "state_or_region": "",  # GP has no states
-        "gender": rng.choice(["male", "female"]),
+        "state_or_region": "Guadeloupe",  # GP is a single overseas department (no states, but use "Guadeloupe" for consistency)
+        "gender": gender,
         "birthday": _generate_dob(rng, 25, 65),
         "phone": _generate_gp_phone(rng),
         "street_address": street_address,
         "postal_code": f"{int(commune_data['postcode']):05d}",
+        "synthetic_id": int(_digits(rng, 5)),  # Synthetic identifier for QA purposes
     }
 
-    if not validate_gp_profile(profile, tag=tag):
+    if not validate_gp_profile(profile, tag=None):
         # Should never happen; fail loud so your tests catch it
         raise RuntimeError("Generated profile failed validation (bug).")
 

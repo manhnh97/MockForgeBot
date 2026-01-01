@@ -6,9 +6,12 @@ PASS 100% (geo+format) - Ensures correct administrative hierarchy + city↔postc
 """
 import random
 from typing import Dict, Any, List, Tuple, Optional
-from datetime import date
+from datetime import date, timedelta
 
 from .base import get_country_name
+
+# Determinism anchor for seeded runs
+BD_DETERMINISM_ANCHOR_TODAY = date(2026, 1, 1)
 
 
 # Bangladesh administrative hierarchy (Division -> City -> Streets + Postcode Ranges)
@@ -130,15 +133,15 @@ BD_NAMES = {
     ],
 }
 
-# Bangladesh mobile phone prefixes (after +8801)
+# Bangladesh mobile phone operator prefixes (after +880)
 # Current active operators (2024):
-# 017 = Grameenphone (most popular)
-# 019 = Banglalink
-# 018 = Robi
-# 016 = Airtel
 # 015 = Teletalk
-# Legacy: 011 = Citycell (mostly discontinued, kept for robustness testing)
-BD_MOBILE_PREFIXES: List[str] = ["15", "16", "17", "18", "19"]  # Current active operators
+# 016 = Airtel
+# 017 = Grameenphone (most popular)
+# 018 = Robi
+# 019 = Banglalink
+# Format: +880 + 2-digit prefix (15-19) + 8 digits
+BD_MOBILE_PREFIXES: List[str] = ["15", "16", "17", "18", "19"]
 
 
 def _pick_bd_postcode_from_ranges(rng: random.Random, ranges: List[Tuple[int, int]]) -> str:
@@ -152,12 +155,12 @@ def _normalize_phone(phone: str) -> str:
 
 def _generate_bd_phone(rng: random.Random) -> str:
     """
-    +8801 + (13-19) + 8 digits  => total digits after + = 13
-    Example: +8801712345678
+    +880 + 2-digit prefix (15-19) + 8 digits => +8801721732599
+    Example: +8801721732599
     """
-    prefix = rng.choice(BD_MOBILE_PREFIXES)  # 2 digits
+    prefix = rng.choice(BD_MOBILE_PREFIXES)  # 2 digits (15-19)
     rest = "".join(str(rng.randint(0, 9)) for _ in range(8))
-    return f"+8801{prefix}{rest}"
+    return f"+880{prefix}{rest}"
 
 
 def _generate_bd_name(rng: random.Random, gender: str) -> str:
@@ -169,12 +172,35 @@ def _generate_bd_name(rng: random.Random, gender: str) -> str:
     return f"{first_name} {last_name}"
 
 
-def _generate_bd_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+def _safe_year_shift(d: date, years: int) -> date:
+    """Safely shift a date by years, handling Feb 29 edge cases."""
+    y = d.year + years
+    try:
+        return d.replace(year=y)
+    except ValueError:
+        # Handle Feb 29 -> Feb 28 for non-leap years
+        return d.replace(year=y, day=28)
+
+
+def _generate_bd_dob(
+    rng: random.Random,
+    today: date,
+    min_age: int = 25,
+    max_age: int = 65,
+) -> str:
+    """
+    Generate a date of birth that ensures the person's age on 'today' is strictly
+    within [min_age, max_age] inclusive.
+    """
+    # Birthdate must be between:
+    # earliest = today - (max_age+1 years) + 1 day  (age <= max_age)
+    # latest   = today - min_age years              (age >= min_age)
+    earliest = _safe_year_shift(today, -(max_age + 1)) + timedelta(days=1)
+    latest = _safe_year_shift(today, -min_age)
+
+    span = (latest - earliest).days
+    dob = earliest + timedelta(days=rng.randint(0, span))  # inclusive
+    return dob.strftime("%Y-%m-%d")
 
 
 def _extract_bd_road(street_address: str) -> str:
@@ -186,7 +212,7 @@ def _extract_bd_road(street_address: str) -> str:
     return parts[-1] if parts else ""
 
 
-def _validate_bd_profile(profile: Dict[str, Any]) -> bool:
+def _validate_bd_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for BD profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -196,13 +222,15 @@ def _validate_bd_profile(profile: Dict[str, Any]) -> bool:
     - Division: Must be in BD_ADMIN (Bangladesh uses "Division" not "State")
     - City: Must belong to division
     - Postal Code: 4 digits, must be within city postcode_ranges
-    - Phone: +880 + mobile (01xxxxxxxxx) = 10 digits after +880
-      Format: +8801(13-19) + 8 digits (mobile prefix must be 15, 16, 17, 18, or 19)
+    - Phone: +880 + 2-digit prefix (15-19) + 8 digits
+      Format: +880(15|16|17|18|19)\d{8} (e.g., +8801721732599)
     - Birthday: ISO format (YYYY-MM-DD), valid date, age 18-100
     - Street: Complex format "House X, Block Y, Road Name", road must match city streets
     """
     import re
-    from datetime import datetime, date
+    from datetime import datetime, date as _date
+    
+    today = today or _date.today()
     
     # Rule 1: Full Name - Latin letters + spaces, 2-50 characters
     full_name = str(profile.get("full_name", "")).strip()
@@ -256,26 +284,10 @@ def _validate_bd_profile(profile: Dict[str, Any]) -> bool:
     if not any(lo <= postcode_int <= hi for lo, hi in city_data["postcode_ranges"]):
         return False
     
-    # Rule 7: Phone - Must be +880 + mobile (01xxxxxxxxx) = 10 digits after +880
-    # Bangladesh mobile: +8801(13-19) + 8 digits
-    # Format: +8801 + 2-digit prefix (15, 16, 17, 18, 19) + 8 digits = 10 digits after +880
+    # Rule 7: Phone - Must be +880 + 2-digit prefix (15-19) + 8 digits
+    # Format: +880(15|16|17|18|19)\d{8}
     phone = _normalize_phone(str(profile.get("phone", "")))
-    if not phone.startswith("+8801"):
-        return False
-    
-    # Extract digits after +880 (should be 10 digits: 1 + 2-digit prefix + 8 digits)
-    phone_digits = phone[4:]  # After "+880"
-    
-    # Must be 10 digits total (1 + 2-digit prefix + 8 digits)
-    if len(phone_digits) != 10 or not phone_digits.isdigit():
-        return False
-    
-    # First digit must be 1, next 2 digits must be mobile prefix (15, 16, 17, 18, 19)
-    if phone_digits[0] != "1":
-        return False
-    
-    prefix = phone_digits[1:3]  # After the leading "1"
-    if prefix not in BD_MOBILE_PREFIXES:
+    if not re.fullmatch(r"\+880(15|16|17|18|19)\d{8}", phone):
         return False
     
     # Rule 8: Street must match City streets exactly
@@ -295,7 +307,8 @@ def _validate_bd_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
+        if birth_date > today:
+            return False
         age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
         
         # Age must be between 18 and 100
@@ -307,26 +320,29 @@ def _validate_bd_profile(profile: Dict[str, Any]) -> bool:
             # Check if it's a leap year
             if not (birth_date.year % 4 == 0 and (birth_date.year % 100 != 0 or birth_date.year % 400 == 0)):
                 return False
-        
-        # Date must not be in the future
-        if birth_date > today:
-            return False
     except (ValueError, TypeError):
         return False
     
     return True
 
 
-def generate_bd_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_bd_profile(seed: Optional[int] = None, today: Optional[date] = None) -> Dict[str, Any]:
     """
     Generate a complete Bangladesh profile following strict administrative hierarchy.
     Flow: Division → City → Street → City-Postcode → Phone → Name → DOB
     
     Deterministic generator:
-    - Same seed => same output 100%
+    - Same seed => same output 100% (time-stable via anchor)
     - No seed => random but still always passes validation
+    
+    Args:
+        seed: Random seed for deterministic generation
+        today: Reference date for DOB calculation (default: anchor date if seeded, else date.today())
     """
     rng = random.Random(seed)
+    
+    if today is None:
+        today = BD_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
     max_attempts = 50
     for attempt in range(max_attempts):
         division = rng.choice(list(BD_ADMIN.keys()))
@@ -350,7 +366,7 @@ def generate_bd_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         full_name = _generate_bd_name(rng, gender)
 
         phone = _generate_bd_phone(rng)
-        birthday = _generate_bd_dob(rng, 25, 65)
+        birthday = _generate_bd_dob(rng, today, 25, 65)
 
         house = rng.randint(1, 200)
         block = rng.choice(["Block A", "Block B", "Block C", "Sector 1", "Sector 3", "Sector 7", "Sector 11"])
@@ -369,7 +385,7 @@ def generate_bd_profile(seed: Optional[int] = None) -> Dict[str, Any]:
             "postal_code": postcode,
         }
 
-        if _validate_bd_profile(profile):
+        if _validate_bd_profile(profile, today=today):
             return profile
 
     # If all attempts failed, try one more time with a known good combination
@@ -384,7 +400,7 @@ def generate_bd_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         gender = rng.choice(["male", "female"])
         full_name = _generate_bd_name(rng, gender)
         phone = _generate_bd_phone(rng)
-        birthday = _generate_bd_dob(rng, 25, 65)
+        birthday = _generate_bd_dob(rng, today, 25, 65)
         house = rng.randint(1, 200)
         block = rng.choice(["Block A", "Block B", "Block C"])
         street_address = f"House {house}, {block}, {road}"
@@ -402,7 +418,9 @@ def generate_bd_profile(seed: Optional[int] = None) -> Dict[str, Any]:
             "postal_code": postcode,
         }
         
-        # This should always pass validation
+        # Fallback must also pass validation
+        if not _validate_bd_profile(profile, today=today):
+            raise RuntimeError("BD fallback profile failed validation unexpectedly.")
         return profile
 
     raise RuntimeError("BD profile generation failed validation unexpectedly.")

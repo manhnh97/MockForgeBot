@@ -2,11 +2,13 @@
 Australia (AU) specific data generation logic.
 PASS 100% (geo+format) + deterministic option.
 - COUNTRY-ISOLATED (no mixing states/cities/streets)
-- City/Street -> exact postcode (no +/- variation)
+- City -> postcode (sampled from city postcode range)
 - Exact street match (no substring)
-- Deterministic via seed (same seed => same output)
+- Deterministic via seed (same seed + reference_year => same output)
 """
+import os
 import random
+import warnings
 from typing import Dict, Any, List, Tuple, Optional
 from datetime import date
 
@@ -173,6 +175,10 @@ AU_NAMES = {
 # AU mobile numbers after +61 begin with 4, typically 40–49
 AU_MOBILE_PREFIXES: List[str] = ["40", "41", "42", "43", "44", "45", "47", "48", "49"]
 
+# Base year for deterministic date generation (fixed to avoid time-dependent output)
+# Same seed will produce same DOB regardless of when code runs
+BASE_YEAR = 2024
+
 
 def _pick_au_postcode_from_ranges(rng: random.Random, ranges: List[Tuple[int, int]]) -> str:
     lo, hi = rng.choice(ranges)
@@ -199,9 +205,22 @@ def _generate_au_name(rng: random.Random, gender: str) -> str:
     return f"{first_name} {last_name}"
 
 
-def _generate_au_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
+def _generate_au_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, reference_year: Optional[int] = None) -> str:
+    """
+    Generate Australia date of birth.
+    
+    Args:
+        rng: Random instance for deterministic generation
+        min_age: Minimum age (default: 25)
+        max_age: Maximum age (default: 65)
+        reference_year: Reference year for age calculation (default: BASE_YEAR for deterministic output)
+    
+    Returns:
+        Birthday string in YYYY-MM-DD format
+    """
+    if reference_year is None:
+        reference_year = BASE_YEAR
+    birth_year = reference_year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)
     return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
@@ -310,9 +329,13 @@ def _validate_au_profile(profile: Dict[str, Any]) -> bool:
     if prefix not in AU_MOBILE_PREFIXES:
         return False
     
-    # Rule 8: Street must match City streets exactly
+    # Rule 8: Street must match City streets exactly (house number + street name format)
     street_address = str(profile.get("street_address", "")).strip()
     if not street_address:
+        return False
+    
+    # Check house number format: must start with 1-4 digit number followed by space and street name
+    if not re.match(r"^\d{1,4}\s+.+$", street_address):
         return False
     
     street_name = _extract_street_name(street_address)
@@ -352,11 +375,212 @@ def _validate_au_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_au_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def _validate_au_admin_consistency() -> Tuple[bool, list[str]]:
+    """
+    Validate consistency and invariants for AU_ADMIN data structure.
+    
+    Checks:
+    - States have non-empty cities
+    - Cities have non-empty streets and postcode_ranges
+    - City postcode_ranges fall within state postcode_ranges
+    - Postcode ranges are valid (start <= end, 4-digit format)
+    - Keys are unique (no duplicate state/city names)
+    - Data structure is valid (nested dicts)
+    
+    Returns:
+        (is_consistent, list_of_errors): Tuple of consistency status and error messages
+    """
+    errors = []
+    all_states = set()
+    all_cities = {}  # city -> state for uniqueness check
+    
+    for state_name, state_data in AU_ADMIN.items():
+        # Check: State name uniqueness
+        if state_name in all_states:
+            errors.append(f"Duplicate state name: '{state_name}'")
+        all_states.add(state_name)
+        
+        # Check: State has cities
+        cities = state_data.get("cities", {})
+        if not cities:
+            errors.append(f"State '{state_name}' has no cities defined")
+            continue
+        
+        if not isinstance(cities, dict):
+            errors.append(f"State '{state_name}' has invalid cities structure")
+            continue
+        
+        # Check: State has postcode_ranges
+        state_ranges = state_data.get("postcode_ranges", [])
+        if not state_ranges:
+            errors.append(f"State '{state_name}' has no postcode_ranges defined")
+            continue
+        
+        # Check state ranges are valid
+        for range_start, range_end in state_ranges:
+            if not isinstance(range_start, int) or not isinstance(range_end, int):
+                errors.append(f"Invalid range type in state '{state_name}': must be integers")
+                continue
+            if range_start > range_end:
+                errors.append(
+                    f"State '{state_name}' has invalid range: start '{range_start}' > end '{range_end}'"
+                )
+            # Check 4-digit format (leading zeros allowed, e.g., NT: 0800)
+            if range_start < 0 or range_start > 9999 or range_end < 0 or range_end > 9999:
+                errors.append(
+                    f"State '{state_name}' has invalid postcode range: "
+                    f"values must be 0-9999 (4-digit format)"
+                )
+        
+        # Check all cities in this state
+        for city_name, city_data in cities.items():
+            # Check: City name uniqueness across states
+            if city_name in all_cities:
+                existing_state = all_cities[city_name]
+                errors.append(
+                    f"Duplicate city name '{city_name}': found in both "
+                    f"state '{existing_state}' and state '{state_name}'"
+                )
+            else:
+                all_cities[city_name] = state_name
+            
+            # Check: City has streets
+            streets = city_data.get("streets", [])
+            if not streets:
+                errors.append(
+                    f"City '{city_name}' in state '{state_name}' has no streets defined"
+                )
+            
+            if not isinstance(streets, list):
+                errors.append(
+                    f"City '{city_name}' in state '{state_name}' has invalid streets structure"
+                )
+            
+            # Check: City has postcode_ranges
+            city_ranges = city_data.get("postcode_ranges", [])
+            if not city_ranges:
+                errors.append(
+                    f"City '{city_name}' in state '{state_name}' has no postcode_ranges defined"
+                )
+                continue
+            
+            if not isinstance(city_ranges, list):
+                errors.append(
+                    f"City '{city_name}' in state '{state_name}' has invalid postcode_ranges structure"
+                )
+                continue
+            
+            # Check each city range
+            for range_start, range_end in city_ranges:
+                if not isinstance(range_start, int) or not isinstance(range_end, int):
+                    errors.append(
+                        f"Invalid range type in city '{city_name}' (state '{state_name}'): must be integers"
+                    )
+                    continue
+                
+                if range_start > range_end:
+                    errors.append(
+                        f"City '{city_name}' in state '{state_name}' has invalid range: "
+                        f"start '{range_start}' > end '{range_end}'"
+                    )
+                
+                # Check 4-digit format
+                if range_start < 0 or range_start > 9999 or range_end < 0 or range_end > 9999:
+                    errors.append(
+                        f"City '{city_name}' in state '{state_name}' has invalid postcode range: "
+                        f"values must be 0-9999 (4-digit format)"
+                    )
+                
+                # Check: City range falls within state range
+                in_state_range = False
+                for state_start, state_end in state_ranges:
+                    if state_start <= range_start <= state_end and state_start <= range_end <= state_end:
+                        in_state_range = True
+                        break
+                
+                if not in_state_range:
+                    errors.append(
+                        f"City '{city_name}' in state '{state_name}' has postcode range "
+                        f"[{range_start:04d}-{range_end:04d}] that is not within any state range {state_ranges}"
+                    )
+    
+    # Check: Postcode range overlaps between cities in same state
+    # NOTE: This dataset enforces non-overlapping postcode ranges between cities for deterministic city mapping.
+    # In real-world Australia, postcodes can overlap across suburbs/cities, but for this synthetic dataset,
+    # we require non-overlap to ensure deterministic mapping: postcode → city (one-to-one within state).
+    # This helps catch data entry mistakes and ensures generator can deterministically map postcode to city.
+    for state_name, state_data in AU_ADMIN.items():
+        cities = state_data.get("cities", {})
+        city_ranges_list = []  # (city_name, start, end)
+        
+        for city_name, city_data in cities.items():
+            city_ranges = city_data.get("postcode_ranges", [])
+            for range_start, range_end in city_ranges:
+                city_ranges_list.append((city_name, range_start, range_end))
+        
+        # Check overlaps within same state
+        for i, (city1, start1, end1) in enumerate(city_ranges_list):
+            for j, (city2, start2, end2) in enumerate(city_ranges_list):
+                if i >= j:
+                    continue
+                # Check if ranges overlap (inclusive ranges)
+                overlap_start = max(start1, start2)
+                overlap_end = min(end1, end2)
+                if overlap_start <= overlap_end:
+                    errors.append(
+                        f"Overlapping postcode ranges in state '{state_name}': "
+                        f"City '{city1}' [{start1:04d}-{end1:04d}] overlaps with "
+                        f"City '{city2}' [{start2:04d}-{end2:04d}]"
+                    )
+    
+    # Sort errors for deterministic output in CI
+    errors.sort()
+    return len(errors) == 0, errors
+
+
+# Validate AU_ADMIN consistency on module load (can be disabled via env var or -O flag)
+# Use __debug__ to disable in optimized mode (python -O)
+# Or set VALIDATE_DATASETS_ON_IMPORT=0 to disable
+_VALIDATE_ON_IMPORT = (
+    __debug__ and os.getenv("VALIDATE_DATASETS_ON_IMPORT", "1") == "1"
+)
+
+if _VALIDATE_ON_IMPORT:
+    # Filter warnings to show only once per module to avoid spam on multiple imports
+    warnings.filterwarnings("once", category=RuntimeWarning, module=__name__)
+    
+    _ADMIN_CONSISTENCY_VALID, _ADMIN_CONSISTENCY_ERRORS = _validate_au_admin_consistency()
+    if not _ADMIN_CONSISTENCY_VALID:
+        # Limit error message size for very large datasets (show top 10 + count)
+        # Errors are already sorted by _validate_au_admin_consistency() for deterministic output
+        error_display = _ADMIN_CONSISTENCY_ERRORS
+        if len(_ADMIN_CONSISTENCY_ERRORS) > 10:
+            error_display = _ADMIN_CONSISTENCY_ERRORS[:10]
+            remaining = len(_ADMIN_CONSISTENCY_ERRORS) - 10
+            error_display.append(f"... and {remaining} more error(s)")
+        
+        warnings.warn(
+            f"AU_ADMIN consistency validation failed with {len(_ADMIN_CONSISTENCY_ERRORS)} error(s):\n"
+            + "\n".join(f"  - {err}" for err in error_display),
+            RuntimeWarning,
+            stacklevel=2
+        )
+
+
+def generate_au_profile(seed: Optional[int] = None, reference_year: Optional[int] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
-    - Same seed => same output 100%
+    - Same seed + reference_year => same output 100%
     - No seed => random but still always passes validation
+    
+    Args:
+        seed: Random seed for deterministic generation
+        reference_year: Reference year for age calculation (default: BASE_YEAR=2024 for deterministic output).
+                       When None, uses BASE_YEAR to ensure same seed produces same DOB regardless of when code runs.
+    
+    Returns:
+        Dict containing AU profile with all required fields (country, name, city, state, gender,
+        birthday, phone, street_address, postal_code).
     """
     rng = random.Random(seed)
 
@@ -373,7 +597,7 @@ def generate_au_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     full_name = _generate_au_name(rng, gender)
 
     phone = _generate_au_phone(rng)
-    birthday = _generate_au_dob(rng, 25, 65)
+    birthday = _generate_au_dob(rng, 25, 65, reference_year=reference_year)
 
     street_number = rng.randint(1, 250)
     street_address = f"{street_number} {road}"

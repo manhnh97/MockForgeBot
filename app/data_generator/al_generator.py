@@ -9,12 +9,14 @@ PASS 100% (geo+format) + deterministic option.
 NOTE: Albania is "Balkan – phone & ID-aware but address light" market:
 - Phone rules are country-specific (+355, 9 digits after +355, mobile prefixes: 067, 068, 069)
 - Address format is semi-structured (County -> Municipality -> City -> Street + Building/Landmark)
-- Name supports Albanian names (Latin, no special diacritics), 2–3 words
+- Name supports Albanian names (Latin with ë/ç diacritics), 2–3 words
 - Postal code exists but optional/soft-required (4 digits, format-only, not widely used)
 - National ID (Personal Number) exists but optional (10 digits encodes DOB: YYMMDDXXXX, not for signup)
 """
+import os
 import random
-from typing import Dict, Any, Optional
+import warnings
+from typing import Dict, Any, Optional, Tuple
 from datetime import date, datetime
 
 from .base import get_country_name
@@ -168,6 +170,10 @@ AL_NAMES = {
 # - Missing +355 prefix
 # - Using landline for OTP - WRONG
 
+# Base year for deterministic date generation (fixed to avoid time-dependent output)
+# Same seed will produce same DOB regardless of when code runs
+BASE_YEAR = 2024
+
 
 def _generate_al_phone(rng: random.Random) -> str:
     """
@@ -183,7 +189,7 @@ def _generate_al_phone(rng: random.Random) -> str:
 
 def _generate_al_name(rng: random.Random, gender: str) -> str:
     """
-    Generate Albanian name - Latin, 2–3 words, no special diacritics.
+    Generate Albanian name - Latin with ë/ç diacritics, 2–3 words.
     """
     first = rng.choice(AL_NAMES["male"] if gender == "male" else AL_NAMES["female"])
     last = rng.choice(AL_NAMES["last"])
@@ -197,9 +203,22 @@ def _generate_al_name(rng: random.Random, gender: str) -> str:
     return f"{first} {middle} {last}"
 
 
-def _generate_al_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
+def _generate_al_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, reference_year: Optional[int] = None) -> str:
+    """
+    Generate Albania date of birth.
+    
+    Args:
+        rng: Random instance for deterministic generation
+        min_age: Minimum age (default: 25)
+        max_age: Maximum age (default: 65)
+        reference_year: Reference year for age calculation (default: BASE_YEAR for deterministic output)
+    
+    Returns:
+        Birthday string in YYYY-MM-DD format
+    """
+    if reference_year is None:
+        reference_year = BASE_YEAR
+    birth_year = reference_year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)
     return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
@@ -229,10 +248,10 @@ def _validate_al_profile(profile: Dict[str, Any]) -> bool:
     Returns True if profile is valid, False if should be rejected.
 
     Validation rules based on Albania standards:
-    - Full Name: Albanian names (Latin, no special diacritics), 2–80 characters (2–3 words)
+    - Full Name: Albanian names (Latin with ë/ç diacritics), 2–80 characters (2–3 words)
     - County: Must be in AL_ADMIN
     - Municipality: Must belong to county
-    - City: Must belong to municipality
+    - City: Must belong to municipality (in profile, city field contains city name)
     - Postal Code: OPTIONAL/SOFT-REQUIRED (4 digits, format-only, not widely used)
     - Phone: +3556XXXXXXXX (9 digits after +355, mobile prefixes: 067, 068, 069)
       Common mistakes: +35506... (extra 0), 00355... (not normalized), missing +355
@@ -243,13 +262,13 @@ def _validate_al_profile(profile: Dict[str, Any]) -> bool:
     import re
     from datetime import datetime, date
 
-    # Rule 1: Full Name – Albanian names (Latin, no special diacritics), 2–80 chars, 2–3 words
+    # Rule 1: Full Name – Albanian names (Latin with ë/ç diacritics), 2–80 chars, 2–3 words
     full_name = str(profile.get("full_name", "")).strip()
     if len(full_name) < 2 or len(full_name) > 80:
         return False
 
-    # Allow Latin letters, spaces, apostrophes, hyphens (no special diacritics)
-    if not re.match(r"^[A-Za-z\s'-]{2,80}$", full_name):
+    # Allow Latin letters with diacritics (ë, ç, etc.), spaces, apostrophes, hyphens
+    if not re.match(r"^[A-Za-zÀ-ÖØ-öø-ÿ\s'-]{2,80}$", full_name):
         return False
 
     # Must have 2-3 words
@@ -262,19 +281,29 @@ def _validate_al_profile(profile: Dict[str, Any]) -> bool:
     if county not in AL_ADMIN:
         return False
 
-    # Rule 3: Municipality exists in county
-    municipality = str(profile.get("city", "")).strip()
+    # Rule 3: Municipality and City hierarchy
+    # Get municipality from profile (if provided) or infer from city
+    municipality = str(profile.get("municipality", "")).strip()
+    city = str(profile.get("city", "")).strip()
     county_data = AL_ADMIN[county]
     
-    # Check if municipality exists in county's municipalities
-    municipality_found = False
-    for muni_name, muni_data in county_data["municipalities"].items():
-        if municipality in muni_data["cities"]:
-            municipality_found = True
-            break
-    
-    if not municipality_found:
-        return False
+    # If municipality is provided, validate it exists in county
+    if municipality:
+        if municipality not in county_data["municipalities"]:
+            return False
+        municipality_data = county_data["municipalities"][municipality]
+        # City must exist in this municipality
+        if city not in municipality_data["cities"]:
+            return False
+    else:
+        # If municipality not provided, search for city across all municipalities in county
+        municipality_found = False
+        for muni_name, muni_data in county_data["municipalities"].items():
+            if city in muni_data["cities"]:
+                municipality_found = True
+                break
+        if not municipality_found:
+            return False
 
     # Rule 4: Postal Code – OPTIONAL/SOFT-REQUIRED (4 digits, format-only)
     postal_code = str(profile.get("postal_code", "")).strip()
@@ -289,8 +318,8 @@ def _validate_al_profile(profile: Dict[str, Any]) -> bool:
     if not street_address or len(street_address) < 3:
         return False
 
-    # Allow Latin letters, numbers, spaces, commas, etc.
-    if not re.match(r"^[A-Za-z0-9\s/.,-]{3,200}$", street_address):
+    # Allow Latin letters with diacritics (ë, ç, etc.), numbers, spaces, commas, etc.
+    if not re.match(r"^[A-Za-zÀ-ÖØ-öø-ÿ0-9\s/.,'-]{3,200}$", street_address):
         return False
 
     # Rule 6: Phone – Must be +3556XXXXXXXX (9 digits after +355)
@@ -361,11 +390,145 @@ def _validate_al_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_al_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def _validate_al_admin_consistency() -> Tuple[bool, list[str]]:
+    """
+    Validate consistency and invariants for AL_ADMIN data structure.
+    
+    Checks:
+    - Counties have non-empty municipalities
+    - Municipalities have non-empty cities
+    - Cities have non-empty areas
+    - Keys are unique (no duplicate county/municipality/city names)
+    - Data structure is valid (nested dicts)
+    
+    Returns:
+        (is_consistent, list_of_errors): Tuple of consistency status and error messages
+    """
+    errors = []
+    all_counties = set()
+    all_municipalities = {}  # municipality -> county for uniqueness check
+    all_cities = {}  # (county, municipality) -> cities for uniqueness check
+    
+    for county_name, county_data in AL_ADMIN.items():
+        # Check: County name uniqueness
+        if county_name in all_counties:
+            errors.append(f"Duplicate county name: '{county_name}'")
+        all_counties.add(county_name)
+        
+        # Check: County has municipalities
+        municipalities = county_data.get("municipalities", {})
+        if not municipalities:
+            errors.append(f"County '{county_name}' has no municipalities defined")
+            continue
+        
+        if not isinstance(municipalities, dict):
+            errors.append(f"County '{county_name}' has invalid municipalities structure")
+            continue
+        
+        # Check all municipalities in this county
+        for municipality_name, municipality_data in municipalities.items():
+            # Check: Municipality name uniqueness across counties
+            if municipality_name in all_municipalities:
+                existing_county = all_municipalities[municipality_name]
+                errors.append(
+                    f"Duplicate municipality name '{municipality_name}': found in both "
+                    f"county '{existing_county}' and county '{county_name}'"
+                )
+            else:
+                all_municipalities[municipality_name] = county_name
+            
+            # Check: Municipality has cities
+            cities = municipality_data.get("cities", {})
+            if not cities:
+                errors.append(
+                    f"Municipality '{municipality_name}' in county '{county_name}' has no cities defined"
+                )
+                continue
+            
+            if not isinstance(cities, dict):
+                errors.append(
+                    f"Municipality '{municipality_name}' in county '{county_name}' has invalid cities structure"
+                )
+                continue
+            
+            # Check all cities in this municipality
+            municipality_key = (county_name, municipality_name)
+            if municipality_key not in all_cities:
+                all_cities[municipality_key] = set()
+            
+            for city_name, city_data in cities.items():
+                # Check: City name uniqueness within municipality
+                if city_name in all_cities[municipality_key]:
+                    errors.append(
+                        f"Duplicate city name '{city_name}' in municipality '{municipality_name}' "
+                        f"(county '{county_name}')"
+                    )
+                else:
+                    all_cities[municipality_key].add(city_name)
+                
+                # Check: City has areas
+                if not isinstance(city_data, dict):
+                    errors.append(
+                        f"City '{city_name}' in municipality '{municipality_name}' "
+                        f"(county '{county_name}') has invalid data structure"
+                    )
+                    continue
+                
+                areas = city_data.get("areas", [])
+                if not areas:
+                    errors.append(
+                        f"City '{city_name}' in municipality '{municipality_name}' "
+                        f"(county '{county_name}') has no areas defined"
+                    )
+    
+    # Sort errors for deterministic output in CI
+    errors.sort()
+    return len(errors) == 0, errors
+
+
+# Validate AL_ADMIN consistency on module load (can be disabled via env var or -O flag)
+# Use __debug__ to disable in optimized mode (python -O)
+# Or set VALIDATE_DATASETS_ON_IMPORT=0 to disable
+_VALIDATE_ON_IMPORT = (
+    __debug__ and os.getenv("VALIDATE_DATASETS_ON_IMPORT", "1") == "1"
+)
+
+if _VALIDATE_ON_IMPORT:
+    # Filter warnings to show only once per module to avoid spam on multiple imports
+    warnings.filterwarnings("once", category=RuntimeWarning, module=__name__)
+    
+    _ADMIN_CONSISTENCY_VALID, _ADMIN_CONSISTENCY_ERRORS = _validate_al_admin_consistency()
+    if not _ADMIN_CONSISTENCY_VALID:
+        # Limit error message size for very large datasets (show top 10 + count)
+        # Errors are already sorted by _validate_al_admin_consistency() for deterministic output
+        error_display = _ADMIN_CONSISTENCY_ERRORS
+        if len(_ADMIN_CONSISTENCY_ERRORS) > 10:
+            error_display = _ADMIN_CONSISTENCY_ERRORS[:10]
+            remaining = len(_ADMIN_CONSISTENCY_ERRORS) - 10
+            error_display.append(f"... and {remaining} more error(s)")
+        
+        warnings.warn(
+            f"AL_ADMIN consistency validation failed with {len(_ADMIN_CONSISTENCY_ERRORS)} error(s):\n"
+            + "\n".join(f"  - {err}" for err in error_display),
+            RuntimeWarning,
+            stacklevel=2
+        )
+
+
+def generate_al_profile(seed: Optional[int] = None, reference_year: Optional[int] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
-    - Same seed => same output 100%
+    - Same seed + reference_year => same output 100%
     - No seed => random but still always passes validation
+    
+    Args:
+        seed: Random seed for deterministic generation
+        reference_year: Reference year for age calculation (default: BASE_YEAR=2024 for deterministic output).
+                       When None, uses BASE_YEAR to ensure same seed produces same DOB regardless of when code runs.
+    
+    Returns:
+        Dict containing AL profile with all required fields (country, name, city, municipality, county, gender,
+        birthday, phone, street_address, postal_code). May include optional national_id.
     """
     rng = random.Random(seed)
 
@@ -380,7 +543,7 @@ def generate_al_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     area = rng.choice(city_data["areas"])
 
     gender = rng.choice(["male", "female"])
-    birthday = _generate_al_dob(rng, 25, 65)
+    birthday = _generate_al_dob(rng, 25, 65, reference_year=reference_year)
     full_name = _generate_al_name(rng, gender)
 
     phone = _generate_al_phone(rng)
@@ -392,26 +555,37 @@ def generate_al_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         postal_code = ""
 
     # Generate street address (semi-structured: street + building/landmark, house numbers optional)
-    street_formats = [
-        f"Rruga {rng.choice(['e Kavajës', 'e Durrësit', 'e Elbasanit', 'e Shkodrës', 'Dritan Hoxha', 'Myslym Shyri'])}",
-        f"Pallati {rng.randint(1, 100)}, {area}",
-        f"Near {rng.choice(['Skanderbeg Square', 'Blloku', 'Market', 'School', 'Hospital'])}, {area}",
-        f"{area}, Near {rng.choice(['Skanderbeg Square', 'Blloku', 'Market'])}",
-    ]
-
-    if rng.random() < 0.4:
+    # Choose format type first, then use RNG for that specific format
+    format_type = rng.random()
+    
+    if format_type < 0.4:
         # Include building/house number
         building_number = rng.randint(1, 100)
         street_name = rng.choice(["Rruga e Kavajës", "Rruga e Durrësit", "Rruga Dritan Hoxha"])
         street_address = f"{street_name}, Pallati {building_number}"
+    elif format_type < 0.6:
+        # Format: "Rruga [name]"
+        street_name = rng.choice(['e Kavajës', 'e Durrësit', 'e Elbasanit', 'e Shkodrës', 'Dritan Hoxha', 'Myslym Shyri'])
+        street_address = f"Rruga {street_name}"
+    elif format_type < 0.8:
+        # Format: "Pallati [number], [area]"
+        building_number = rng.randint(1, 100)
+        street_address = f"Pallati {building_number}, {area}"
+    elif format_type < 0.9:
+        # Format: "Near [landmark], [area]"
+        landmark = rng.choice(['Skanderbeg Square', 'Blloku', 'Market', 'School', 'Hospital'])
+        street_address = f"Near {landmark}, {area}"
     else:
-        street_address = rng.choice(street_formats)
+        # Format: "[area], Near [landmark]"
+        landmark = rng.choice(['Skanderbeg Square', 'Blloku', 'Market'])
+        street_address = f"{area}, Near {landmark}"
 
     profile = {
         "country_iso_code": "AL",
         "country_name": get_country_name("AL"),
         "full_name": full_name,
         "city": city,
+        "municipality": municipality,
         "state_or_region": county,
         "gender": gender,
         "birthday": birthday,

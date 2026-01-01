@@ -20,23 +20,23 @@ CA_ADMIN: Dict[str, Dict[str, Any]] = {
         "postcode_prefixes": ["K", "L", "M", "N", "P"],
         "cities": {
             "Toronto": {
-                "Yonge Street": "M5B",
-                "Bay Street": "M5J",
-                "Queen Street West": "M5H",
-                "King Street West": "M5V",
-                "Bloor Street West": "M5S",
-                "College Street": "M5T",
+                "Yonge Street": "M5B 1B1",
+                "Bay Street": "M5J 2C2",
+                "Queen Street West": "M5H 3D3",
+                "King Street West": "M5V 4E4",
+                "Bloor Street West": "M5S 5F5",
+                "College Street": "M5T 6G6",
             },
             "Ottawa": {
-                "Wellington Street": "K1A",
-                "Rideau Street": "K1N",
-                "Bank Street": "K1P",
-                "Elgin Street": "K1P",
+                "Wellington Street": "K1A 1A1",
+                "Rideau Street": "K1N 2B2",
+                "Bank Street": "K1P 3C3",
+                "Elgin Street": "K1P 4D4",
             },
             "Mississauga": {
-                "Hurontario Street": "L5A",
-                "Dundas Street West": "L5B",
-                "Burnhamthorpe Road": "L5C",
+                "Hurontario Street": "L5A 1A1",
+                "Dundas Street West": "L5B 2B2",
+                "Burnhamthorpe Road": "L5C 3C3",
             },
         },
     },
@@ -44,15 +44,15 @@ CA_ADMIN: Dict[str, Dict[str, Any]] = {
         "postcode_prefixes": ["G", "H", "J"],
         "cities": {
             "Montreal": {
-                "Sainte-Catherine Street": "H3B",
-                "Rue Sherbrooke": "H3A",
-                "Boulevard René-Lévesque": "H3B",
-                "Rue Saint-Denis": "H2X",
+                "Sainte-Catherine Street": "H3B 1B1",
+                "Rue Sherbrooke": "H3A 2A2",
+                "Boulevard René-Lévesque": "H3B 3B3",
+                "Rue Saint-Denis": "H2X 4X4",
             },
             "Quebec City": {
-                "Rue Saint-Jean": "G1R",
-                "Boulevard René-Lévesque": "G1R",
-                "Rue de la Couronne": "G1K",
+                "Rue Saint-Jean": "G1R 1R1",
+                "Boulevard René-Lévesque": "G1R 2R2",
+                "Rue de la Couronne": "G1K 3K3",
             },
         },
     },
@@ -60,15 +60,15 @@ CA_ADMIN: Dict[str, Dict[str, Any]] = {
         "postcode_prefixes": ["V"],
         "cities": {
             "Vancouver": {
-                "Robson Street": "V6B",
-                "Granville Street": "V6C",
-                "Main Street": "V6A",
-                "Commercial Drive": "V5N",
+                "Robson Street": "V6B 1B1",
+                "Granville Street": "V6C 2C2",
+                "Main Street": "V6A 3A3",
+                "Commercial Drive": "V5N 4N4",
             },
             "Victoria": {
-                "Government Street": "V8W",
-                "Douglas Street": "V8W",
-                "Fort Street": "V8W",
+                "Government Street": "V8W 1W1",
+                "Douglas Street": "V8W 2W2",
+                "Fort Street": "V8W 3W3",
             },
         },
     },
@@ -76,14 +76,14 @@ CA_ADMIN: Dict[str, Dict[str, Any]] = {
         "postcode_prefixes": ["T"],
         "cities": {
             "Calgary": {
-                "8th Avenue SW": "T2P",
-                "17th Avenue SW": "T2T",
-                "Macleod Trail": "T2G",
+                "8th Avenue SW": "T2P 1P1",
+                "17th Avenue SW": "T2T 2T2",
+                "Macleod Trail": "T2G 3G3",
             },
             "Edmonton": {
-                "Jasper Avenue": "T5J",
-                "Whyte Avenue": "T6E",
-                "109 Street": "T5J",
+                "Jasper Avenue": "T5J 1J1",
+                "Whyte Avenue": "T6E 2E2",
+                "109 Street": "T5J 3J3",
             },
         },
     },
@@ -116,6 +116,9 @@ CA_AREA_CODES = {
     "Alberta": ["403", "587", "780", "825"],
 }
 
+# Determinism anchor date for seeded runs
+CA_DETERMINISM_ANCHOR_TODAY = date(2026, 1, 1)
+
 
 def _generate_ca_postal_code(rng: random.Random, prefix: str) -> str:
     """
@@ -146,15 +149,14 @@ def _generate_ca_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_ca_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
+def _generate_ca_dob(rng: random.Random, today: date, min_age: int = 25, max_age: int = 65) -> str:
+    birth_year = today.year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)
     return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
 
-def _validate_ca_profile(profile: Dict[str, Any]) -> bool:
+def _validate_ca_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for CA profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -163,13 +165,14 @@ def _validate_ca_profile(profile: Dict[str, Any]) -> bool:
     - Full Name: Latin + French diacritics (à, è, é, ù, etc.) + spaces, 2-50 chars
     - Province: Must be in CA_ADMIN (Canada uses "Province" not "State")
     - City: Must belong to province, may contain French diacritics (e.g., Montréal, Québec)
-    - Postal Code: Format A1A 1A1 (letter-digit-letter space digit-letter-digit)
+    - Postal Code: Format A1A 1A1 (letter-digit-letter space digit-letter-digit), exact match to street
     - Phone: +1 + 10 digits (NANP), area code must match province (may be mobile or landline)
     - Birthday: ISO format (YYYY-MM-DD), valid date, age 18-100
-    - Street: House number + street name format, supports French diacritics
+    - Street: House number + street name format (strict: must start with number 1-9999), supports French diacritics
     """
     import re
-    from datetime import datetime, date
+    from datetime import datetime, date as _date
+    today = today or _date.today()
     
     # Rule 1: Full Name - Latin + French diacritics + spaces, 2-50 characters
     full_name = str(profile.get("full_name", "")).strip()
@@ -207,20 +210,20 @@ def _validate_ca_profile(profile: Dict[str, Any]) -> bool:
     if city not in CA_ADMIN[province]["cities"]:
         return False
     
-    # Rule 5: Street exact match
+    # Rule 5: Street exact match - strict: must have leading house number
     street_address = str(profile.get("street_address", "")).strip()
     if not street_address:
         return False
     
-    parts = street_address.split()
-    if len(parts) < 2:
+    sa_parts = street_address.split()
+    if len(sa_parts) < 2 or not sa_parts[0].isdigit():
         return False
     
-    # Extract street name: remove leading number (e.g., "1234 Street Name" -> "Street Name")
-    if parts[0].isdigit():
-        street_name = " ".join(parts[1:])  # Skip number, take rest
-    else:
-        street_name = " ".join(parts)  # No number prefix, use all
+    house = int(sa_parts[0])
+    if not (1 <= house <= 9999):
+        return False
+    
+    street_name = " ".join(sa_parts[1:])
     
     city_data = CA_ADMIN[province]["cities"][city]
     if street_name not in city_data:
@@ -247,9 +250,13 @@ def _validate_ca_profile(profile: Dict[str, Any]) -> bool:
     if not (ldu[0].isdigit() and ldu[1].isalpha() and ldu[2].isdigit()):
         return False
     
-    # Rule 7: Postal code prefix (FSA) must match street
-    expected_prefix = city_data[street_name]
-    if not postal_code.startswith(expected_prefix):
+    # Rule 7: Postal code must exactly match street mapping
+    expected = city_data[street_name].upper()
+    if postal_code != expected:
+        return False
+    
+    # Rule 7b (Optional): Enforce province prefix check
+    if postal_code[0] not in CA_ADMIN[province]["postcode_prefixes"]:
         return False
     
     # Rule 8: Phone - Must be +1 + 10 digits (NANP)
@@ -278,7 +285,6 @@ def _validate_ca_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
         age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
         
         # Age must be between 18 and 100
@@ -300,13 +306,16 @@ def _validate_ca_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_ca_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_ca_profile(seed: Optional[int] = None, today: Optional[date] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
     - Same seed => same output 100%
     - No seed => random but still always passes validation
     """
     rng = random.Random(seed)
+    
+    if today is None:
+        today = CA_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
 
     province = rng.choice(list(CA_ADMIN.keys()))
     province_data = CA_ADMIN[province]
@@ -315,14 +324,13 @@ def generate_ca_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     city_data = province_data["cities"][city]
 
     street_name = rng.choice(list(city_data.keys()))
-    postal_prefix = city_data[street_name]
-    postal_code = _generate_ca_postal_code(rng, postal_prefix)
+    postal_code = city_data[street_name]  # already full "A1A 1A1"
 
     gender = rng.choice(["male", "female"])
     full_name = _generate_ca_name(rng, gender)
 
     phone = _generate_ca_phone(rng, province)
-    birthday = _generate_ca_dob(rng, 25, 65)
+    birthday = _generate_ca_dob(rng, today, 25, 65)
 
     street_number = rng.randint(1, 9999)
     street_address = f"{street_number} {street_name}"
@@ -340,7 +348,7 @@ def generate_ca_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         "postal_code": postal_code,
     }
 
-    if not _validate_ca_profile(profile):
+    if not _validate_ca_profile(profile, today=today):
         raise RuntimeError("CA profile generation failed validation unexpectedly.")
 
     return profile

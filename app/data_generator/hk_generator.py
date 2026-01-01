@@ -230,10 +230,14 @@ def validate_hk_profile(profile: Dict[str, Any], tag: str) -> bool:
     return True
 
 
-def generate_hk_profile(*, seed: Optional[int] = None, tag: str) -> Dict[str, Any]:
+def generate_hk_profile(*, seed: Optional[int] = None, tag: str = "SYNTHETIC") -> Dict[str, Any]:
     """
     Deterministic HK profile generator.
     Always validates with validate_hk_profile().
+    
+    Args:
+        seed: Optional random seed for deterministic generation
+        tag: Tag prefix for synthetic names (default: "SYNTHETIC")
     """
     if not _TAG_RE.fullmatch(tag):
         raise ValueError("tag must be 3-32 chars, A-Z 0-9 _ - only.")

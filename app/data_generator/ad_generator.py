@@ -13,8 +13,10 @@ NOTE: Andorra is "EU micro-state – data clean & standardized" market:
 - Postal code is mandatory (ADNNN format: 2 letters + 3 digits, can cross-check Parish ↔ ZIP)
 - National ID exists but optional (not standardized, not for signup)
 """
+import os
 import random
-from typing import Dict, Any, Optional
+import warnings
+from typing import Dict, Any, Optional, Tuple
 from datetime import date, datetime
 
 from .base import get_country_name
@@ -109,7 +111,7 @@ AD_NAMES = {
         "Nathalie", "Sylvie", "Valérie", "Sandrine", "Céline", "Julie", "Camille",
     ],
     "last": [
-        # Catalan surnames
+        # Catalan/Spanish/French surnames (Iberian region mix)
         "Garcia", "Martínez", "López", "González", "Rodríguez", "Fernández", "Pérez",
         "Sánchez", "Ramírez", "Torres", "Flores", "Gómez", "Díaz", "Cruz", "Morales",
         "Ortiz", "Gutiérrez", "Ramos", "Moreno", "Muñoz", "Álvarez", "Romero",
@@ -131,13 +133,168 @@ AD_NAMES = {
 # - Validating like Spain (+34) or France (+33) - WRONG
 
 
+def _validate_ad_admin_consistency() -> Tuple[bool, list[str]]:
+    """
+    Validate consistency and invariants for AD_ADMIN data structure.
+    
+    Checks:
+    - Every town postcode falls within its parish's postcode range(s)
+    - postcode_ranges are not empty, and start <= end
+    - All postcodes are unique across towns/parishes
+    - Towns have non-empty postcode lists
+    - Parishes have non-empty towns
+    - Postcode ranges don't overlap between parishes (optional strict check)
+    
+    Returns:
+        (is_consistent, list_of_errors): Tuple of consistency status and error messages
+    """
+    errors = []
+    all_postcodes = {}  # postcode -> (parish, town) for uniqueness check
+    all_ranges = []  # (parish, start_num, end_num) for overlap check
+    
+    for parish_name, parish_data in AD_ADMIN.items():
+        # Check: Parish has towns
+        towns = parish_data.get("towns", {})
+        if not towns:
+            errors.append(f"Parish '{parish_name}' has no towns defined")
+            continue
+        
+        # Check: postcode_ranges are not empty
+        ranges = parish_data.get("postcode_ranges", [])
+        if not ranges:
+            errors.append(f"Parish '{parish_name}' has no postcode_ranges defined")
+            continue
+        
+        # Check: Each range is valid (start <= end)
+        for range_start, range_end in ranges:
+            try:
+                if not range_start.startswith("AD") or len(range_start) != 5:
+                    errors.append(f"Invalid range_start format '{range_start}' in parish '{parish_name}'")
+                    continue
+                if not range_end.startswith("AD") or len(range_end) != 5:
+                    errors.append(f"Invalid range_end format '{range_end}' in parish '{parish_name}'")
+                    continue
+                
+                start_num = int(range_start[2:])
+                end_num = int(range_end[2:])
+                
+                if start_num > end_num:
+                    errors.append(
+                        f"Parish '{parish_name}' has invalid range: start '{range_start}' > end '{range_end}'"
+                    )
+                    continue
+                
+                all_ranges.append((parish_name, start_num, end_num))
+            except (ValueError, IndexError) as e:
+                errors.append(f"Error parsing range '{range_start}-{range_end}' in parish '{parish_name}': {e}")
+        
+        # Check all towns in this parish
+        for town_name, town_data in towns.items():
+            town_postcodes = town_data.get("postcodes", [])
+            
+            # Check: Town has non-empty postcode list
+            if not town_postcodes:
+                errors.append(f"Town '{town_name}' in parish '{parish_name}' has no postcodes")
+                continue
+            
+            # Check each town postcode
+            for postcode in town_postcodes:
+                # Check: Postcode format
+                if not postcode.startswith("AD") or len(postcode) != 5:
+                    errors.append(f"Invalid postcode format '{postcode}' in town '{town_name}' (parish '{parish_name}')")
+                    continue
+                
+                try:
+                    pc_num = int(postcode[2:])
+                    
+                    # Check: Postcode is within parish range
+                    in_range = False
+                    for range_start, range_end in ranges:
+                        try:
+                            start_num = int(range_start[2:])
+                            end_num = int(range_end[2:])
+                            if start_num <= pc_num <= end_num:
+                                in_range = True
+                                break
+                        except (ValueError, IndexError):
+                            continue
+                    
+                    if not in_range:
+                        errors.append(
+                            f"Postcode '{postcode}' in town '{town_name}' (parish '{parish_name}') "
+                            f"is not within any parish range {ranges}"
+                        )
+                    
+                    # Check: Postcode uniqueness
+                    # We enforce uniqueness in our dataset for deterministic mapping (Town→postcode)
+                    # Note: In real-world scenarios, different towns may share postcodes,
+                    # but for our synthetic dataset, we require unique postcodes for deterministic generation
+                    if postcode in all_postcodes:
+                        existing_parish, existing_town = all_postcodes[postcode]
+                        errors.append(
+                            f"Duplicate postcode '{postcode}': found in both "
+                            f"'{existing_town}' (parish '{existing_parish}') and "
+                            f"'{town_name}' (parish '{parish_name}')"
+                        )
+                    else:
+                        all_postcodes[postcode] = (parish_name, town_name)
+                        
+                except (ValueError, IndexError) as e:
+                    errors.append(f"Error parsing postcode '{postcode}' in town '{town_name}': {e}")
+    
+    # Check: Postcode range overlaps between parishes (optional strict check)
+    # This helps catch data entry mistakes
+    # Ranges are inclusive, so overlap occurs when max(startA, startB) <= min(endA, endB)
+    for i, (parish1, start1, end1) in enumerate(all_ranges):
+        for j, (parish2, start2, end2) in enumerate(all_ranges):
+            if i >= j:
+                continue
+            # Check if ranges overlap (inclusive ranges)
+            # Overlap if: max(start1, start2) <= min(end1, end2)
+            overlap_start = max(start1, start2)
+            overlap_end = min(end1, end2)
+            if overlap_start <= overlap_end:
+                errors.append(
+                    f"Overlapping postcode ranges: "
+                    f"Parish '{parish1}' [{start1}-{end1}] overlaps with "
+                    f"Parish '{parish2}' [{start2}-{end2}]"
+                )
+    
+    return len(errors) == 0, errors
+
+
+# Validate AD_ADMIN consistency on module load (can be disabled via env var or -O flag)
+# Use __debug__ to disable in optimized mode (python -O)
+# Or set VALIDATE_DATASETS_ON_IMPORT=0 to disable
+_VALIDATE_ON_IMPORT = (
+    __debug__ and os.getenv("VALIDATE_DATASETS_ON_IMPORT", "1") == "1"
+)
+
+if _VALIDATE_ON_IMPORT:
+    # Filter warnings to show only once per module to avoid spam on multiple imports
+    warnings.filterwarnings("once", category=RuntimeWarning, module=__name__)
+    
+    _ADMIN_CONSISTENCY_VALID, _ADMIN_CONSISTENCY_ERRORS = _validate_ad_admin_consistency()
+    if not _ADMIN_CONSISTENCY_VALID:
+        # Limit error message size for very large datasets (show top 10 + count)
+        error_display = _ADMIN_CONSISTENCY_ERRORS
+        if len(_ADMIN_CONSISTENCY_ERRORS) > 10:
+            error_display = _ADMIN_CONSISTENCY_ERRORS[:10]
+            remaining = len(_ADMIN_CONSISTENCY_ERRORS) - 10
+            error_display.append(f"... and {remaining} more error(s)")
+        
+        msg = "AD_ADMIN data inconsistency detected:\n" + "\n".join(error_display)
+        warnings.warn(msg, RuntimeWarning, stacklevel=2)
+
+
 def _generate_ad_phone(rng: random.Random) -> str:
     """
     Generate Andorra phone number: +376XXXXXX (6 digits after +376).
-    No trunk prefix 0.
+    No trunk prefix 0 (first digit must be 1-9).
     """
-    # 6 digits after +376
-    rest = "".join(str(rng.randint(0, 9)) for _ in range(6))
+    # 6 digits after +376, first digit must be 1-9 (not 0)
+    first = str(rng.randint(1, 9))
+    rest = first + "".join(str(rng.randint(0, 9)) for _ in range(5))
     return f"+376{rest}"
 
 
@@ -190,6 +347,8 @@ def _validate_ad_profile(profile: Dict[str, Any]) -> bool:
     from datetime import datetime, date
 
     # Rule 1: Full Name – Catalan/Spanish/French with diacritics, 2–80 chars, 1–3 words
+    # NOTE: Allows 1 word (first name only) for flexibility, but typically "full_name" implies ≥2 words
+    # If downstream requires ≥2 words, update this validation accordingly
     full_name = str(profile.get("full_name", "")).strip()
     if len(full_name) < 2 or len(full_name) > 80:
         return False
@@ -198,7 +357,7 @@ def _validate_ad_profile(profile: Dict[str, Any]) -> bool:
     if not re.match(r"^[A-Za-zÀ-ÖØ-öø-ÿ\s'-]{2,80}$", full_name):
         return False
 
-    # Must have 1-3 words
+    # Must have 1-3 words (allows single word for flexibility)
     words = full_name.split()
     if len(words) < 1 or len(words) > 3:
         return False
@@ -223,22 +382,31 @@ def _validate_ad_profile(profile: Dict[str, Any]) -> bool:
     if not re.match(r"^AD\d{3}$", postal_code):
         return False
 
-    # Cross-check postal code against parish postcode ranges
-    pc_ok = False
-    for pc_range in parish_data["postcode_ranges"]:
-        range_start = pc_range[0]  # e.g., "AD500"
-        range_end = pc_range[1]     # e.g., "AD599"
-        if range_start <= postal_code <= range_end:
-            pc_ok = True
-            break
-    if not pc_ok:
-        return False
-
-    # Also check if postal code matches town's postcodes
+    # Primary check: postal code must be in the town's postcode list (strict validation)
     town_data = parish_data["towns"][city]
     if postal_code not in town_data["postcodes"]:
-        # Allow if it's in the parish range (some flexibility)
-        pass
+        return False
+
+    # Sanity check: cross-check postal code against parish postcode ranges
+    # This ensures data consistency (town postcodes should always be within parish ranges)
+    # If this fails, it indicates a data inconsistency bug in AD_ADMIN structure
+    pc_ok = False
+    try:
+        pc_num = int(postal_code[2:])  # Extract numeric part after "AD"
+        for pc_range in parish_data["postcode_ranges"]:
+            range_start = pc_range[0]  # e.g., "AD500"
+            range_end = pc_range[1]     # e.g., "AD599"
+            start_num = int(range_start[2:])
+            end_num = int(range_end[2:])
+            if start_num <= pc_num <= end_num:
+                pc_ok = True
+                break
+    except (ValueError, IndexError):
+        return False
+    if not pc_ok:
+        # This should never happen if AD_ADMIN is consistent (validated on module load)
+        # But we still fail validation to catch any runtime data corruption
+        return False
 
     # Rule 5: Street – EU-style standardized address (street + house number)
     street_address = str(profile.get("street_address", "")).strip()
@@ -247,6 +415,10 @@ def _validate_ad_profile(profile: Dict[str, Any]) -> bool:
 
     # Allow Catalan/Spanish/French diacritics, numbers, spaces, commas, etc.
     if not re.match(r"^[A-Za-zÀ-ÖØ-öø-ÿ0-9\s/.,-]{5,200}$", street_address):
+        return False
+
+    # Must contain at least one digit (house number requirement)
+    if not re.search(r"\d", street_address):
         return False
 
     # Rule 6: Phone – Must be +376XXXXXX (6 digits after +376)
@@ -374,4 +546,7 @@ def generate_ad_profile(seed: Optional[int] = None) -> Dict[str, Any]:
 AD_POSTCODE_RANGES: Dict[str, Any] = {
     parish: data["postcode_ranges"] for parish, data in AD_ADMIN.items()
 }
+
+# Export validation function for testing
+__all__ = ["generate_ad_profile", "AD_POSTCODE_RANGES", "_validate_ad_profile"]
 

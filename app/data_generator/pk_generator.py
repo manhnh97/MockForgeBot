@@ -16,9 +16,12 @@ NOTE: Pakistan is "edge-case friendly" (similar to South Asia):
 import re
 import random
 from typing import Dict, Any, Optional
-from datetime import date
+from datetime import date, timedelta
 
-from .base import get_country_name, validate_birthday
+from .base import get_country_name
+
+# Determinism anchor for seeded runs
+PK_DETERMINISM_ANCHOR_TODAY = date(2026, 1, 1)
 
 
 # Pakistan administrative hierarchy (Province -> City -> Streets with postal codes)
@@ -111,55 +114,93 @@ PK_NAMES = {
     ],
 }
 
-# Pakistan mobile phone format: +92 + 3XXXXXXXXX (12 digits total)
+# Pakistan mobile phone format: +923 + 9 digits = 10 digits after +92
 # Domestic: 03XXXXXXXXX (11 digits starting with 03)
-# International: +923XXXXXXXXX (12 digits after +92, NO leading 0 after +92)
-# Mobile prefixes: 030-039 (3 + 0-9)
+# International: +923XXXXXXXXX (10 digits after +92, NO leading 0 after +92)
+# Mobile prefixes: 30x-34x (common ranges)
 # Common mistake: +9203... (extra 0) - should be +923...
 
 
+def _normalize_pk_phone(phone: str) -> str:
+    """
+    Normalize Pakistan phone number to +923XXXXXXXXX format.
+    Accepts: +923..., 00923..., 923..., or local 03XXXXXXXXX
+    """
+    p = phone.strip().replace(" ", "").replace("-", "")
+    # 0092... -> +92...
+    if p.startswith("0092"):
+        p = "+92" + p[4:]
+    # 92... -> +92... (but not if already +92...)
+    elif p.startswith("92") and not p.startswith("+92"):
+        p = "+92" + p[2:]
+    # local 03XXXXXXXXX -> +923XXXXXXXXX (drop the leading 0)
+    elif p.startswith("03") and len(p) == 11 and p.isdigit():
+        p = "+92" + p[1:]
+    return p
+
+
 def _generate_pk_phone(rng: random.Random) -> str:
-    """Generate Pakistan phone number: +923 + 9 digits (mobile format)"""
-    # Format: +923 + 9 digits = 12 digits total after +92
-    # Mobile starts with 3, followed by 9 more digits
-    # Total length: 12 digits after +92
-    mobile_digit = "3"
-    # Generate 9 digits (total 10 digits after 3)
-    rest = "".join(str(rng.randint(0, 9)) for _ in range(9))
-    return f"+92{mobile_digit}{rest}"
+    """Generate Pakistan phone number: +923 + 9 digits (10 digits after +92)"""
+    # Format: +923 + 9 digits = 10 digits total after +92
+    # Realistic prefixes: 30x-34x (common operator ranges)
+    # Example: +923001234567, +923341234567
+    prefix_digit = rng.choice(["0", "1", "2", "3", "4"])  # 30x-34x range
+    second_digit = str(rng.randint(0, 9))
+    rest = "".join(str(rng.randint(0, 9)) for _ in range(7))
+    return f"+923{prefix_digit}{second_digit}{rest}"
 
 
 def _generate_pk_name(rng: random.Random, gender: str) -> str:
     """Generate Pakistani name - very flexible: 1-4 words, no last name required"""
     first = rng.choice(PK_NAMES["male"] if gender == "male" else PK_NAMES["female"])
+    p = rng.random()
     
     # 20% chance of single word name
-    if rng.random() < 0.2:
+    if p < 0.20:
         return first
-    
     # 30% chance of first + last name (2 words)
-    if rng.random() < 0.5:
-        last = rng.choice(PK_NAMES["last"])
-        return f"{first} {last}"
-    
+    elif p < 0.50:
+        return f"{first} {rng.choice(PK_NAMES['last'])}"
     # 50% chance of first + middle + last (3-4 words)
-    # Common pattern: "Muhammad" + first name + last name
-    if first == "Muhammad" or rng.random() < 0.3:
-        # Add middle name
-        middle = rng.choice(PK_NAMES["male"] if gender == "male" else PK_NAMES["female"])
-        last = rng.choice(PK_NAMES["last"])
-        return f"{first} {middle} {last}"
     else:
-        last = rng.choice(PK_NAMES["last"])
-        return f"{first} {last}"
+        # Common pattern: "Muhammad" + first name + last name
+        if first == "Muhammad" or rng.random() < 0.30:
+            middle = rng.choice(PK_NAMES["male"] if gender == "male" else PK_NAMES["female"])
+            last = rng.choice(PK_NAMES["last"])
+            return f"{first} {middle} {last}"
+        else:
+            return f"{first} {rng.choice(PK_NAMES['last'])}"
 
 
-def _generate_pk_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+def _safe_year_shift(d: date, years: int) -> date:
+    """Safely shift a date by years, handling Feb 29 edge cases."""
+    y = d.year + years
+    try:
+        return d.replace(year=y)
+    except ValueError:
+        # Handle Feb 29 -> Feb 28 for non-leap years
+        return d.replace(year=y, day=28)
+
+
+def _generate_pk_dob(
+    rng: random.Random,
+    today: date,
+    min_age: int = 25,
+    max_age: int = 65,
+) -> str:
+    """
+    Generate a date of birth that ensures the person's age on 'today' is strictly
+    within [min_age, max_age] inclusive.
+    """
+    # Birthdate must be between:
+    # earliest = today - (max_age+1 years) + 1 day  (age <= max_age)
+    # latest   = today - min_age years              (age >= min_age)
+    earliest = _safe_year_shift(today, -(max_age + 1)) + timedelta(days=1)
+    latest = _safe_year_shift(today, -min_age)
+
+    span = (latest - earliest).days
+    dob = earliest + timedelta(days=rng.randint(0, span))  # inclusive
+    return dob.strftime("%Y-%m-%d")
 
 
 def _generate_pk_cnic(rng: random.Random) -> str:
@@ -175,7 +216,7 @@ def _generate_pk_cnic(rng: random.Random) -> str:
         return digits
 
 
-def _validate_pk_profile(profile: Dict[str, Any]) -> bool:
+def _validate_pk_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for PK profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -185,8 +226,8 @@ def _validate_pk_profile(profile: Dict[str, Any]) -> bool:
     - Province: Must be in PK_ADMIN (Pakistan uses "Province" not "State")
     - City: Must belong to province
     - Postal Code: 5 digits, format-only validation (no hard cross-field validation)
-    - Phone: +923XXXXXXXXX (12 digits after +92, mobile starts with 3, NO leading 0 after +92)
-    - Birthday: ISO format (YYYY-MM-DD), valid date, age ≥18 (or ≥21 for business)
+    - Phone: +923XXXXXXXXX (10 digits after +92, realistic prefixes 30x-34x, NO leading 0 after +92)
+    - Birthday: ISO format (YYYY-MM-DD), valid date, age [25, 65] (strict bounds matching generator)
     - Street: Soft validation, allows Area/Sector/Block format, no hard content check
     - CNIC: 13 digits, with or without dashes (XXXXX-XXXXXXX-X) - optional field
     
@@ -196,7 +237,15 @@ def _validate_pk_profile(profile: Dict[str, Any]) -> bool:
     - Name: Very flexible (1-4 words), don't require last name
     - Postal Code: Format-only validation, users often don't know exact ZIP
     - CNIC: Accept with or without dashes, normalize input
+    
+    Args:
+        profile: Profile dictionary to validate
+        today: Reference date for birthday validation (default: date.today())
     """
+    from datetime import datetime
+    
+    if today is None:
+        today = date.today()
     # Rule 1: Full Name - Latin letters + spaces, 2-80 characters
     # IMPORTANT: Very flexible - 1-4 words allowed, no last name required
     full_name = str(profile.get("full_name", "")).strip()
@@ -273,32 +322,47 @@ def _validate_pk_profile(profile: Dict[str, Any]) -> bool:
     if not re.match(r'^[A-Za-z0-9\s/.,-]{3,200}$', street_address):
         return False
     
-    # Rule 7: Phone - Must be +923XXXXXXXXX (12 digits after +92)
+    # Rule 7: Phone - Must be +923XXXXXXXXX (10 digits after +92)
     # CRITICAL: NO leading 0 after +92 (common mistake: +9203... should be +923...)
-    phone = str(profile.get("phone", "")).strip()
+    # Accept +923..., 00923..., 923..., or local 03XXXXXXXXX
+    # Realistic prefixes: 30x-34x (common operator ranges)
+    phone_raw = str(profile.get("phone", ""))
+    phone = _normalize_pk_phone(phone_raw)
     
-    # Normalize: Remove 0092 prefix if present (convert to +92)
-    if phone.startswith("0092"):
-        phone = "+92" + phone[4:]
-    
-    if not phone.startswith("+92"):
+    # Must match +923 + 9 digits = 10 digits after +92
+    # First digit after 3 should be 0-4 for realistic prefixes (30x-34x)
+    if not re.fullmatch(r"\+923\d{9}", phone):
         return False
     
-    # Extract digits after +92
-    phone_digits = phone[3:].replace(" ", "").replace("-", "")
+    # Optional: Enforce realistic prefix range (30x-34x)
+    # Extract first digit after +923
+    if len(phone) >= 6:
+        first_digit_after_3 = phone[4]  # +923[0-4]...
+        if first_digit_after_3 not in "01234":
+            return False
     
-    # Must be 12 digits total after +92
-    if len(phone_digits) != 12 or not phone_digits.isdigit():
-        return False
-    
-    # First digit after +92 must be 3 (mobile prefix)
-    # CRITICAL: Must NOT start with 0 (common mistake: +9203...)
-    if phone_digits[0] != "3":
-        return False
-    
-    # Rule 8: Birthday - ISO format (YYYY-MM-DD), valid date, age ≥18 (or ≥21 for business)
+    # Rule 8: Birthday - ISO format (YYYY-MM-DD), valid date, age [25, 65] (strict bounds)
     birthday = str(profile.get("birthday", ""))
-    if not validate_birthday(birthday, min_age=18, max_age=100):
+    try:
+        # Check format: YYYY-MM-DD
+        if not re.match(r'^\d{4}-\d{2}-\d{2}$', birthday):
+            return False
+        
+        birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
+        if birth_date > today:
+            return False
+        age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
+        
+        # Age must be between 25 and 65 (strict bounds matching generator)
+        if age < 25 or age > 65:
+            return False
+        
+        # Check for invalid dates (e.g., Feb 29 in non-leap years)
+        if birth_date.month == 2 and birth_date.day == 29:
+            # Check if it's a leap year
+            if not (birth_date.year % 4 == 0 and (birth_date.year % 100 != 0 or birth_date.year % 400 == 0)):
+                return False
+    except (ValueError, TypeError):
         return False
     
     # Rule 9: CNIC (optional field) - 13 digits, with or without dashes
@@ -313,13 +377,22 @@ def _validate_pk_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_pk_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_pk_profile(seed: Optional[int] = None, today: Optional[date] = None) -> Dict[str, Any]:
     """
+    Generate a complete Pakistan profile following strict administrative hierarchy.
+    
     Deterministic generator:
-    - Same seed => same output 100%
+    - Same seed => same output 100% (time-stable via anchor)
     - No seed => random but still always passes validation
+    
+    Args:
+        seed: Random seed for deterministic generation
+        today: Reference date for DOB calculation (default: anchor date if seeded, else date.today())
     """
     rng = random.Random(seed)
+    
+    if today is None:
+        today = PK_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
 
     province = rng.choice(list(PK_ADMIN.keys()))
     province_data = PK_ADMIN[province]
@@ -334,7 +407,7 @@ def generate_pk_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     full_name = _generate_pk_name(rng, gender)
 
     phone = _generate_pk_phone(rng)
-    birthday = _generate_pk_dob(rng, 25, 65)
+    birthday = _generate_pk_dob(rng, today, 25, 65)
     
     # Generate CNIC (optional, 50% chance)
     cnic = _generate_pk_cnic(rng) if rng.random() < 0.5 else ""
@@ -373,7 +446,7 @@ def generate_pk_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     if cnic:
         profile["cnic"] = cnic
 
-    if not _validate_pk_profile(profile):
+    if not _validate_pk_profile(profile, today=today):
         raise RuntimeError("PK profile generation failed validation unexpectedly.")
 
     return profile

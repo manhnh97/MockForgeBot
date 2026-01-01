@@ -145,6 +145,10 @@ GB_MOBILE_PREFIX = [
     "791", "792", "793", "794", "795", "796", "797", "798", "799",
 ]
 
+# Pick any stable anchor you like for seeded determinism.
+# You can also remove this constant and require the caller to pass `today`.
+GB_DETERMINISM_ANCHOR_TODAY = date(2026, 1, 1)
+
 CITY_POSTCODE_AREAS: Dict[str, list] = {
     # Wales
     "Newport": ["NP"],
@@ -243,19 +247,6 @@ def _generate_gb_postcode(rng: random.Random, city: str, allow_mismatch: bool = 
     if not areas:
         areas = ["SW"]
     
-    # For edge case: allow mismatch (e.g., Glasgow with G73 postcode)
-    if allow_mismatch and rng.random() < 0.3:
-        # Use a different area (e.g., G73 for Glasgow instead of G)
-        if city == "Glasgow":
-            areas = ["G73"]  # Edge case: mismatch
-        else:
-            # Random area from all available
-            all_areas = []
-            for region_data in GB_ADMIN.values():
-                all_areas.extend(region_data.get("postcode_areas", []))
-            if all_areas:
-                areas = [rng.choice(all_areas)]
-
     area = rng.choice(areas)
 
     # District: Use valid districts for the area (prevents invalid combinations like EH56)
@@ -263,6 +254,9 @@ def _generate_gb_postcode(rng: random.Random, city: str, allow_mismatch: bool = 
     if city == "Leith" and area == "EH":
         # Leith specifically uses EH6 postcodes
         valid_districts = [6]
+    elif allow_mismatch and city == "Glasgow" and area == "G":
+        # Edge case: Glasgow with G73 district (still area "G", but district 73 is atypical)
+        valid_districts = [73]
     else:
         # Get valid districts for this area
         valid_districts = VALID_POSTCODE_DISTRICTS.get(area, list(range(1, 100)))
@@ -358,15 +352,19 @@ def _generate_gb_name(rng: random.Random, gender: str, allow_apostrophe: bool = 
         return f"{first} {last}"
 
 
-def _generate_gb_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
+def _generate_gb_dob(
+    rng: random.Random,
+    today: date,
+    min_age: int = 25,
+    max_age: int = 65
+) -> str:
+    birth_year = today.year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)
     return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
 
-def _validate_gb_profile(profile: Dict[str, Any]) -> bool:
+def _validate_gb_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for GB profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -380,7 +378,9 @@ def _validate_gb_profile(profile: Dict[str, Any]) -> bool:
     - Birthday: ISO format (YYYY-MM-DD), valid date, age 18-100
     - Street: House number + street name format
     """
-    from datetime import datetime, date
+    from datetime import datetime, date as _date
+    
+    today = today or _date.today()
     
     # Rule 1: Full Name - Latin letters + spaces + apostrophe + hyphen, 2-80 characters
     # Don't assume first/last = 2 tokens (can have middle names, double surnames, etc.)
@@ -414,7 +414,7 @@ def _validate_gb_profile(profile: Dict[str, Any]) -> bool:
     if region not in GB_ADMIN:
         return False
     
-    # Rule 4: City must exist in that region
+    # Rule 4: City must exist in that region (or special cases like Channel Islands)
     city = str(profile.get("city", "")).strip()
     found_city = False
     streets = None
@@ -423,21 +423,43 @@ def _validate_gb_profile(profile: Dict[str, Any]) -> bool:
             found_city = True
             streets = county_data["cities"][city]
             break
+    
+    # Special case: Channel Islands cities (St Helier, St Peter Port) are not in GB_ADMIN
+    # but are valid UK-like addresses. Scoped to only these two cities to avoid loopholes.
+    if not found_city and city in ["St Helier", "St Peter Port"]:
+        found_city = True
+        streets = ["King Street", "High Street", "Victoria Street"]  # Generic streets for validation
+        # Note: Postcode area validation (Rule 7) will skip JE/GY areas for these cities
+    
     if not found_city or not streets:
         return False
     
-    # Rule 5: Street exact match ("{number} {street}")
+    # Rule 5: Street exact match ("{number} {street}") or special formats (BFPO)
     street_address = str(profile.get("street_address", "")).strip()
     if not street_address:
         return False
     
-    parts = street_address.split()
-    if len(parts) < 2 or not parts[0].isdigit():
-        return False
+    # Special case: BFPO addresses don't follow standard street format
+    # Narrow check: only allow "BFPO " followed by digits (e.g., "BFPO 123")
+    # This prevents accidental exemption of random strings
+    street_upper = street_address.upper()
+    is_bfpo_address = (
+        street_upper.startswith("BFPO ") and
+        len(street_upper) > 5 and
+        street_upper[5:].strip().replace(" ", "").isdigit()  # "BFPO 123" or "BFPO  123"
+    )
     
-    street_name = " ".join(parts[1:])
-    if street_name not in streets:
-        return False
+    if is_bfpo_address:
+        # Skip street validation for BFPO, but still require BFPO postcode (checked in Rule 6)
+        pass
+    else:
+        parts = street_address.split()
+        if len(parts) < 2 or not parts[0].isdigit():
+            return False
+        
+        street_name = " ".join(parts[1:])
+        if street_name not in streets:
+            return False
     
     # Rule 6: Postcode - Format AA9A 9AA (outward + inward) or BFPO (BF1 0AA)
     # Accept both uppercase and lowercase (normalize for validation)
@@ -461,9 +483,17 @@ def _validate_gb_profile(profile: Dict[str, Any]) -> bool:
             break
     
     # Rule 7: Postcode area must match city (soft validation - allow some flexibility for edge cases)
-    # Skip validation for BFPO and Channel Islands
-    if is_bfpo or area in ["BF", "JE", "GY"]:
-        pass  # Special postcodes allowed (BFPO, Channel Islands)
+    # Special handling for BFPO and Channel Islands
+    if is_bfpo:
+        # BFPO addresses must have BFPO postcode (already validated in Rule 6)
+        pass
+    elif city in ["St Helier", "St Peter Port"]:
+        # Channel Islands cities must use JE (Jersey) or GY (Guernsey) postcodes
+        if area not in ["JE", "GY"]:
+            return False
+    elif area in ["BF", "JE", "GY"]:
+        # BF/JE/GY postcodes are only valid for BFPO or Channel Islands cities
+        return False
     else:
         valid_areas = CITY_POSTCODE_AREAS.get(city)
         if valid_areas and area not in valid_areas:
@@ -503,7 +533,6 @@ def _validate_gb_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
         age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
         
         # Age must be between 18 and 100
@@ -525,7 +554,7 @@ def _validate_gb_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_gb_profile(seed: Optional[int] = None, edge_case: Optional[str] = None) -> Dict[str, Any]:
+def generate_gb_profile(seed: Optional[int] = None, edge_case: Optional[str] = None, today: Optional[date] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
     - Same seed => same output 100%
@@ -534,13 +563,19 @@ def generate_gb_profile(seed: Optional[int] = None, edge_case: Optional[str] = N
     Args:
         seed: Random seed for deterministic generation
         edge_case: Optional edge case to generate:
-            - "postcode_mismatch": Generate postcode that doesn't match city
+            - "postcode_mismatch": Generate postcode that doesn't match city (e.g., Glasgow with G73)
+              NOTE: This edge case may fail validation as it intentionally violates area↔city matching.
+              Use for negative testing only.
             - "apostrophe_name": Generate name with apostrophe (O'Neill)
             - "lowercase_postcode": Generate lowercase postcode
             - "landline": Generate landline phone instead of mobile
             - "double_surname": Generate double surname
     """
     rng = random.Random(seed)
+
+    # Freeze 'today' for seeded determinism; keep real today for non-seeded randomness.
+    if today is None:
+        today = GB_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
 
     region = rng.choice(list(GB_ADMIN.keys()))
     region_data = GB_ADMIN[region]
@@ -566,7 +601,7 @@ def generate_gb_profile(seed: Optional[int] = None, edge_case: Optional[str] = N
     # Handle phone edge cases
     force_mobile = edge_case != "landline"
     phone = _generate_gb_phone(rng, force_mobile=force_mobile)
-    birthday = _generate_gb_dob(rng, 25, 65)
+    birthday = _generate_gb_dob(rng, today, 25, 65)
 
     street_number = rng.randint(1, 200)
     street_address = f"{street_number} {street_name}"
@@ -584,7 +619,7 @@ def generate_gb_profile(seed: Optional[int] = None, edge_case: Optional[str] = N
         "postal_code": postcode,
     }
 
-    if not _validate_gb_profile(profile):
+    if not _validate_gb_profile(profile, today=today):
         raise RuntimeError("GB profile generation failed validation unexpectedly.")
 
     return profile
@@ -605,7 +640,7 @@ def generate_gb_happy_path_london() -> Dict[str, Any]:
         "state_or_region": "England",
         "gender": "female",
         "birthday": "1990-05-15",
-        "phone": "+447911123456",
+        "phone": "+447790123456",
         "street_address": "10 Downing Street",
         "postal_code": "SW1A 2AA",
     }
@@ -639,7 +674,7 @@ def generate_gb_happy_path_northern_england() -> Dict[str, Any]:
         "state_or_region": "England",
         "gender": "male",
         "birthday": "1988-03-10",
-        "phone": "+447700900123",
+        "phone": "+447740900123",
         "street_address": "15 Deansgate",
         "postal_code": "M1 1AE",
     }

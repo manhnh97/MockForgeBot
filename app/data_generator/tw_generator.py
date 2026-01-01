@@ -171,7 +171,7 @@ def _generate_tw_name(rng: random.Random, gender: str) -> str:
     
     return family + given
 
-def _validate_tw_profile(profile: Dict[str, Any]) -> bool:
+def _validate_tw_profile(profile: Dict[str, Any], reference_date: Optional[date] = None) -> bool:
     """
     Auto-reject rules for TW profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -264,7 +264,7 @@ def _validate_tw_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
+        today = reference_date or date.today()
         age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
         
         # Age must be between 18 and 100
@@ -301,27 +301,40 @@ def _validate_tw_profile(profile: Dict[str, Any]) -> bool:
     # May contain 弄 (alley), 巷 (lane), 段 (section), 樓 (floor), 室 (room)
     # These are optional but valid
     
-    # Rule 9: Street must belong to District
-    street_found = False
-    for valid_street in TW_ADMIN[county_city]["districts"][district]:
-        if valid_street in street:
-            street_found = True
-            break
+    # Rule 9: Street must belong to District (exact road token match)
+    roads = TW_ADMIN[county_city]["districts"][district]
     
-    if not street_found:
+    # Remove spaces for matching
+    street_clean = street.replace(" ", "")
+    
+    # Find an exact road token at the start
+    road = next((r for r in roads if street_clean.startswith(r)), None)
+    if road is None:
+        return False
+    
+    rest = street_clean[len(road):]
+    
+    # Validate the remainder is exactly: [段]?[巷]?[弄]?{number}號
+    # Matches your generator output shape.
+    if not re.match(r"^(?:[一二三]段)?(?:\d{1,3}巷)?(?:\d{1,3}弄)?\d{1,4}號$", rest):
         return False
     
     return True
 
-def _generate_tw_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
+def _generate_tw_dob(
+    rng: random.Random,
+    reference_date: date,
+    min_age: int = 25,
+    max_age: int = 65
+) -> str:
     """Generate date of birth in YYYY-MM-DD format."""
-    current_year = date.today().year
+    current_year = reference_date.year
     birth_year = current_year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)  # Use 28 to avoid month-end issues
     return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
-def generate_tw_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_tw_profile(seed: Optional[int] = None, reference_date: Optional[date] = None) -> Dict[str, Any]:
     """
     Generate a complete Taiwan profile following strict administrative hierarchy.
     Flow: 縣市 → 區 → 路/街 → 郵遞區號 → Phone → 姓名
@@ -332,87 +345,69 @@ def generate_tw_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     - No seed => random but still always passes validation
     """
     rng = random.Random(seed)
-    max_attempts = 10
-    for attempt in range(max_attempts):
-        # Step 1: Pick 縣市 (County/City)
-        county_city = rng.choice(list(TW_ADMIN.keys()))
-        county_data = TW_ADMIN[county_city]
-        
-        # Step 2: Pick 區 (District) ∈ 縣市
-        district = rng.choice(list(county_data["districts"].keys()))
-        
-        # Step 3: Pick 路/街 (Road/Street) ∈ 區
-        road = rng.choice(county_data["districts"][district])
-        
-        # Step 4: Generate Postcode from prefix (5 digits)
-        prefix3 = rng.choice(county_data["postcode_prefixes"])
-        zip_code = _generate_tw_postcode(rng, prefix3, five_digits=True)
-        
-        # Step 5: Pick Gender
-        gender = rng.choice(["male", "female"])
-        
-        # Step 6: Pick Name ∈ Gender (from TW_NAMES dataset)
-        full_name = _generate_tw_name(rng, gender)
-        
-        # Step 7: Generate Phone (+8869 with 8 digits)
-        phone = _generate_tw_phone(rng)
-        
-        # Step 8: Pick DOB (age 25-65)
-        birthday = _generate_tw_dob(rng, 25, 65)
-        
-        # Build Taiwan-style address: XX號 + 路 + optional 段/巷/弄
-        no = rng.randint(1, 999)
-        section = rng.choice([None, "一段", "二段", "三段"])
-        lane = rng.choice([None, f"{rng.randint(1, 300)}巷"])
-        alley = rng.choice([None, f"{rng.randint(1, 80)}弄"])
-        
-        parts = [road]
-        if section:
-            parts.append(section)
-        if lane:
-            parts.append(lane)
-        if alley:
-            parts.append(alley)
-        
-        street_address = "".join(parts) + f"{no}號"
-        
-        profile = {
-            "country_iso_code": "TW",
-            "country_name": get_country_name("TW"),
-            "full_name": full_name,
-            "city": district,  # 區 is stored in "city" field
-            "state_or_region": county_city,  # 縣市
-            "gender": gender,
-            "birthday": birthday,
-            "phone": phone,
-            "street_address": street_address,
-            "postal_code": zip_code,
-        }
-        
-        # Step 9: Validate profile (auto-reject if fails)
-        if _validate_tw_profile(profile):
-            return profile
-    
-    # If all attempts failed validation (shouldn't happen with correct data)
-    # Return a fallback profile (but this should be rare)
-    county_city = rng.choice(list(TW_ADMIN.keys()))
+    ref_date = reference_date or (date(2025, 1, 1) if seed is not None else date.today())
+
+    # Step 1: Pick 縣市 (County/City)
+    # Use sorted() to ensure determinism independent of dict literal order
+    county_city = rng.choice(sorted(TW_ADMIN.keys()))
     county_data = TW_ADMIN[county_city]
-    district = rng.choice(list(county_data["districts"].keys()))
-    road = rng.choice(county_data["districts"][district])
-    prefix3 = rng.choice(county_data["postcode_prefixes"])
     
-    return {
+    # Step 2: Pick 區 (District) ∈ 縣市
+    district = rng.choice(sorted(county_data["districts"].keys()))
+    
+    # Step 3: Pick 路/街 (Road/Street) ∈ 區
+    road = rng.choice(sorted(county_data["districts"][district]))
+    
+    # Step 4: Generate Postcode from prefix (5 digits)
+    prefix3 = rng.choice(sorted(county_data["postcode_prefixes"]))
+    zip_code = _generate_tw_postcode(rng, prefix3, five_digits=True)
+    
+    # Step 5: Pick Gender
+    gender = rng.choice(["male", "female"])
+    
+    # Step 6: Pick Name ∈ Gender (from TW_NAMES dataset)
+    full_name = _generate_tw_name(rng, gender)
+    
+    # Step 7: Generate Phone (+8869 with 8 digits)
+    phone = _generate_tw_phone(rng)
+    
+    # Step 8: Pick DOB (age 25-65)
+    birthday = _generate_tw_dob(rng, ref_date, 25, 65)
+    
+    # Build Taiwan-style address: XX號 + 路 + optional 段/巷/弄
+    no = rng.randint(1, 999)
+    section = rng.choice([None, "一段", "二段", "三段"])
+    lane = rng.choice([None, f"{rng.randint(1, 300)}巷"])
+    alley = rng.choice([None, f"{rng.randint(1, 80)}弄"])
+    
+    parts = [road]
+    if section:
+        parts.append(section)
+    if lane:
+        parts.append(lane)
+    if alley:
+        parts.append(alley)
+    
+    street_address = "".join(parts) + f"{no}號"
+    
+    profile = {
         "country_iso_code": "TW",
         "country_name": get_country_name("TW"),
-        "full_name": _generate_tw_name(rng, "male"),
-        "city": district,
-        "state_or_region": county_city,
-        "gender": "male",
-        "birthday": _generate_tw_dob(rng, 25, 65),
-        "phone": _generate_tw_phone(rng),
-        "street_address": f"{road}{rng.randint(1, 999)}號",
-        "postal_code": _generate_tw_postcode(rng, prefix3, five_digits=True),
+        "full_name": full_name,
+        "city": district,  # 區 is stored in "city" field
+        "state_or_region": county_city,  # 縣市
+        "gender": gender,
+        "birthday": birthday,
+        "phone": phone,
+        "street_address": street_address,
+        "postal_code": zip_code,
     }
+    
+    # Always ensure pass (hard fail if bug)
+    if not _validate_tw_profile(profile, reference_date=ref_date):
+        raise RuntimeError("TW profile generation failed validation unexpectedly.")
+    
+    return profile
 
 # Export postcode prefixes for compatibility
 TW_POSTCODE_PREFIXES = {

@@ -8,7 +8,7 @@ PASS 100% (geo+format) + deterministic option.
 """
 import random
 from typing import Dict, Any, Optional
-from datetime import date
+from datetime import date, timedelta
 
 from .base import get_country_name
 
@@ -20,10 +20,10 @@ PL_ADMIN: Dict[str, Dict[str, Any]] = {
         "postcode_ranges": [(0, 99)],
         "cities": {
             "Warszawa": {
-                "Krakowskie Przedmieście": "00",
-                "Nowy Świat": "00",
-                "Marszałkowska": "00",
-                "Aleje Jerozolimskie": "00",
+                "Krakowskie Przedmieście": "00-001",
+                "Nowy Świat": "00-002",
+                "Marszałkowska": "00-003",
+                "Aleje Jerozolimskie": "00-004",
             },
         },
     },
@@ -31,9 +31,9 @@ PL_ADMIN: Dict[str, Dict[str, Any]] = {
         "postcode_ranges": [(30, 39)],
         "cities": {
             "Kraków": {
-                "Rynek Główny": "31",
-                "Floriańska": "31",
-                "Grodzka": "31",
+                "Rynek Główny": "31-001",
+                "Floriańska": "31-002",
+                "Grodzka": "31-003",
             },
         },
     },
@@ -41,11 +41,11 @@ PL_ADMIN: Dict[str, Dict[str, Any]] = {
         "postcode_ranges": [(40, 49)],
         "cities": {
             "Katowice": {
-                "Mariacka": "40",
-                "Stawowa": "40",
+                "Mariacka": "40-001",
+                "Stawowa": "40-002",
             },
             "Gliwice": {
-                "Zwycięstwa": "44",
+                "Zwycięstwa": "44-001",
             },
         },
     },
@@ -53,8 +53,8 @@ PL_ADMIN: Dict[str, Dict[str, Any]] = {
         "postcode_ranges": [(50, 59)],
         "cities": {
             "Wrocław": {
-                "Rynek": "50",
-                "Świdnicka": "50",
+                "Rynek": "50-001",
+                "Świdnicka": "50-002",
             },
         },
     },
@@ -85,10 +85,7 @@ PL_NAMES = {
 PL_MOBILE_PREFIX = ["5", "6", "7", "8", "9"]
 
 
-def _generate_pl_postcode(rng: random.Random, base: str) -> str:
-    """Generate Polish postal code: 2 digits + hyphen + 3 digits"""
-    suffix = rng.randint(0, 999)
-    return f"{base}-{suffix:03d}"
+# Removed _generate_pl_postcode - postcodes are now exact per street
 
 
 def _generate_pl_phone(rng: random.Random) -> str:
@@ -104,15 +101,26 @@ def _generate_pl_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_pl_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+def _safe_year_shift(d: date, years: int) -> date:
+    """Safely shift a date by N years, handling Feb 29 edge cases."""
+    y = d.year + years
+    try:
+        return d.replace(year=y)
+    except ValueError:
+        return d.replace(year=y, day=28)  # Feb 29 -> Feb 28
 
 
-def _validate_pl_profile(profile: Dict[str, Any]) -> bool:
+def _generate_pl_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, today: Optional[date] = None) -> str:
+    """Generate DOB ensuring age is strictly in [min_age, max_age] range."""
+    today = today or date.today()
+    earliest = _safe_year_shift(today, -(max_age + 1)) + timedelta(days=1)
+    latest = _safe_year_shift(today, -min_age)
+    span = (latest - earliest).days
+    dob = earliest + timedelta(days=rng.randint(0, span))  # inclusive
+    return dob.strftime("%Y-%m-%d")
+
+
+def _validate_pl_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for PL profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -179,28 +187,39 @@ def _validate_pl_profile(profile: Dict[str, Any]) -> bool:
     if len(postcode) != 6 or postcode[2] != "-":
         return False
     
-    parts = postcode.split("-")
-    if len(parts) != 2 or len(parts[0]) != 2 or len(parts[1]) != 3:
+    postcode_parts = postcode.split("-")
+    if len(postcode_parts) != 2 or len(postcode_parts[0]) != 2 or len(postcode_parts[1]) != 3:
         return False
-    if not parts[0].isdigit() or not parts[1].isdigit():
+    if not postcode_parts[0].isdigit() or not postcode_parts[1].isdigit():
         return False
     
     # Rule 6: Street exact match
     street_address = str(profile.get("street_address", "")).strip()
-    parts = street_address.split()
-    if len(parts) < 2:
+    street_parts = street_address.split()
+    if len(street_parts) < 2:
         return False
     
     # Extract street name (everything except last part which should be building number)
-    street_name = " ".join(parts[:-1])
+    street_name = " ".join(street_parts[:-1])
     
     city_data = PL_ADMIN[voivodeship]["cities"][city]
     if street_name not in city_data:
         return False
     
-    # Rule 7: Postal code prefix must match street
-    expected_prefix = city_data[street_name]
-    if not postcode.startswith(expected_prefix):
+    # Rule 7: Postal code must match street exactly
+    expected_postcode = city_data[street_name]
+    if postcode != expected_postcode:
+        return False
+    
+    # Optional: Validate that first two digits fall within voivodeship postcode_ranges
+    voivodeship_data = PL_ADMIN[voivodeship]
+    postcode_prefix_int = int(postcode_parts[0])
+    prefix_matches = False
+    for lo, hi in voivodeship_data["postcode_ranges"]:
+        if lo <= postcode_prefix_int <= hi:
+            prefix_matches = True
+            break
+    if not prefix_matches:
         return False
     
     # Rule 8: Phone - Must be +48 + 9 digits
@@ -225,7 +244,7 @@ def _validate_pl_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
+        today = today or date.today()
         age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
         
         # Age must be between 18 and 100
@@ -247,11 +266,12 @@ def _validate_pl_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_pl_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_pl_profile(seed: Optional[int] = None, today: Optional[date] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
     - Same seed => same output 100%
     - No seed => random but still always passes validation
+    - Pass today for deterministic date-dependent fields (DOB, age validation)
     """
     rng = random.Random(seed)
 
@@ -262,14 +282,13 @@ def generate_pl_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     city_data = voivodeship_data["cities"][city]
 
     street_name = rng.choice(list(city_data.keys()))
-    postcode_prefix = city_data[street_name]
-    postcode = _generate_pl_postcode(rng, postcode_prefix)
+    postcode = city_data[street_name]  # exact, no variation
 
     gender = rng.choice(["male", "female"])
     full_name = _generate_pl_name(rng, gender)
 
     phone = _generate_pl_phone(rng)
-    birthday = _generate_pl_dob(rng, 25, 65)
+    birthday = _generate_pl_dob(rng, 25, 65, today=today)
 
     street_number = rng.randint(1, 200)
     street_address = f"{street_name} {street_number}"
@@ -287,7 +306,7 @@ def generate_pl_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         "postal_code": postcode,
     }
 
-    if not _validate_pl_profile(profile):
+    if not _validate_pl_profile(profile, today=today):
         raise RuntimeError("PL profile generation failed validation unexpectedly.")
 
     return profile

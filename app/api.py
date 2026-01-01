@@ -1,0 +1,747 @@
+"""
+FastAPI application for MockForgeBot API.
+
+This module provides REST API endpoints for all bot functionality:
+- POST /api/v1/fake: Generate fake user profiles
+- POST /api/v1/gen: Generate credit card numbers
+- GET /api/v1/bin/{bin_code}: Look up BIN information
+- POST /api/v1/iban: Generate IBANs
+- GET /api/v1/country/{search_term}: Look up country information
+- GET /api/v1/menu: List all available endpoints
+"""
+import re
+import time
+from datetime import datetime
+from typing import Dict, Any, List, Optional
+from fastapi import FastAPI, HTTPException, Query, Path
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, field_validator, model_validator
+import pycountry
+
+from data_generator import (
+    generate_python_fields,
+    generate_email_from_name,
+    generate_credit_card_number,
+    generate_expiry_date,
+    generate_cvv,
+    get_bin_info
+)
+from identity_tracker import tracker
+from iban_service import IBANGenerationError, generate_iban
+from utils.country import (
+    get_country_flag_emoji,
+    is_valid_iso_code,
+    normalize_country_code,
+)
+from logger_config import setup_logger
+
+logger = setup_logger()
+
+# Constants
+DEFAULT_CARD_QUANTITY = 10
+MIN_CARD_QUANTITY = 1
+MAX_CARD_QUANTITY = 1000
+CREDIT_CARD_LENGTH = 16
+BIN_LENGTH = 6
+MAX_BIN_LENGTH = 15
+EXPORT_THRESHOLD = 100
+MAX_COUNTRY_SEARCH_RESULTS = 20
+CREDIT_CARD_PATTERN = re.compile(r'^[0-9xX]+$')
+
+# Initialize FastAPI app
+app = FastAPI(
+    title="MockForgeBot API",
+    description="REST API for generating fake user profiles, credit cards, IBANs, and BIN information",
+    version="1.0.0"
+)
+
+
+# Pydantic Models for Request/Response
+class FakeProfileRequest(BaseModel):
+    """Request model for fake profile generation."""
+    country_code: str = Field(..., description="ISO 3166-1 alpha-2 country code (e.g., US, FR, JP)")
+    seed: Optional[int] = Field(None, description="Optional seed for deterministic generation")
+
+    @field_validator('country_code')
+    @classmethod
+    def validate_country_code(cls, v: str) -> str:
+        v = v.upper().strip()
+        if len(v) != 2 or not v.isalpha():
+            raise ValueError("Country code must be exactly 2 letters")
+        return v
+
+
+class FakeProfileResponse(BaseModel):
+    """Response model for fake profile generation."""
+    success: bool
+    data: Dict[str, Any]
+    country_code: str
+    country_name: str
+
+
+class GenCardRequest(BaseModel):
+    """Request model for credit card generation."""
+    bin: Optional[str] = Field(None, description="BIN pattern (6-15 digits, can include 'x' for random)")
+    quantity: int = Field(10, ge=MIN_CARD_QUANTITY, le=MAX_CARD_QUANTITY, description="Number of cards to generate")
+    pattern: Optional[str] = Field(None, description="Full pattern: BIN|MM|YYYY|CVV (optional)")
+    bins: Optional[List[str]] = Field(None, description="Multiple BINs (alternative to 'bin')")
+    
+    @model_validator(mode='after')
+    def validate_bin_or_bins(self):
+        """Ensure at least one of 'bin' or 'bins' is provided."""
+        if not self.bin and not self.bins:
+            raise ValueError("Either 'bin' or 'bins' must be provided")
+        return self
+
+
+class CardData(BaseModel):
+    """Single credit card data."""
+    card: str
+    expiry_month: str
+    expiry_year: str
+    cvv: str
+    bin: str
+
+
+class GenCardResponse(BaseModel):
+    """Response model for credit card generation."""
+    success: bool
+    cards: List[CardData]
+    total: int
+    bin_prefix: Optional[str] = None
+    bins: Optional[List[str]] = None
+    execution_time: float
+
+
+class BinInfoResponse(BaseModel):
+    """Response model for BIN information."""
+    success: bool
+    bin: str
+    type: str
+    network: str
+    level: str
+    bank: str
+    country: str
+    country_code: str
+    flag_emoji: str
+
+
+class IbanRequest(BaseModel):
+    """Request model for IBAN generation."""
+    country_codes: List[str] = Field(..., description="List of ISO country codes")
+    count: int = Field(1, ge=1, le=50, description="Number of IBANs per country")
+
+
+class IbanData(BaseModel):
+    """Single IBAN data."""
+    iso: str
+    iban: str
+    country_name: str
+    flag: str
+
+
+class IbanResponse(BaseModel):
+    """Response model for IBAN generation."""
+    success: bool
+    ibans: List[IbanData]
+    errors: List[str] = []
+
+
+class CountryInfo(BaseModel):
+    """Country information model."""
+    iso_code: str
+    country_name: str
+    flag_emoji: str
+
+
+class CountryResponse(BaseModel):
+    """Response model for country lookup."""
+    success: bool
+    search_term: str
+    results: List[CountryInfo]
+    count: int
+
+
+class MenuResponse(BaseModel):
+    """Response model for menu/endpoints list."""
+    success: bool
+    endpoints: Dict[str, Dict[str, Any]]
+
+
+class ErrorResponse(BaseModel):
+    """Error response model."""
+    success: bool = False
+    error: str
+    detail: Optional[str] = None
+
+
+# Helper functions
+def is_credit_card_pattern(text: str) -> bool:
+    """Check if input is a credit card BIN pattern."""
+    return bool(CREDIT_CARD_PATTERN.match(text)) and len(text) >= BIN_LENGTH and ('x' in text.lower())
+
+
+def is_bin_only(text: str) -> bool:
+    """Check if input is just a BIN (digits only, 6-15 digits)."""
+    return text.isdigit() and BIN_LENGTH <= len(text) <= MAX_BIN_LENGTH
+
+
+# API Endpoints
+@app.get("/", tags=["Root"])
+async def root():
+    """Root endpoint with API information."""
+    return {
+        "name": "MockForgeBot API",
+        "version": "1.0.0",
+        "description": "REST API for generating fake user profiles, credit cards, IBANs, and BIN information",
+        "docs": "/docs",
+        "endpoints": {
+            "fake": "POST /api/v1/fake",
+            "gen": "POST /api/v1/gen",
+            "bin": "GET /api/v1/bin/{bin_code}",
+            "iban": "POST /api/v1/iban",
+            "country": "GET /api/v1/country/{search_term}",
+            "menu": "GET /api/v1/menu"
+        }
+    }
+
+
+@app.get("/api/v1/fake", response_model=FakeProfileResponse, tags=["Profile"])
+async def generate_fake_profile_get(
+    country_code: str = Query(..., description="ISO 3166-1 alpha-2 country code (e.g., US, FR, JP)"),
+    seed: Optional[int] = Query(None, description="Optional seed for deterministic generation")
+):
+    """
+    Generate a fake user profile for the specified country (GET method with query parameters).
+    
+    Supports 70+ countries with country-specific validation and formatting.
+    
+    Example: GET /api/v1/fake?country_code=US
+    """
+    try:
+        raw_code = country_code.upper().strip()
+        iso_code = normalize_country_code(raw_code)
+        
+        logger.debug(f"Received GET /fake request for country: {raw_code} (normalized: {iso_code})")
+        
+        if not is_valid_iso_code(iso_code):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid ISO country code: {iso_code}. Country codes must be exactly 2 letters (e.g., US, VN, FR)"
+            )
+        
+        # Reset identity tracker for new request
+        tracker.reset()
+        
+        # Generate profile
+        result = generate_python_fields(iso_code)
+        logger.debug(f"Profile fields generated: {list(result.keys())}")
+        
+        # Generate email from name
+        result["email"] = generate_email_from_name(result["full_name"])
+        
+        logger.info(f"Successfully generated profile for {iso_code}: {result.get('full_name', 'N/A')}")
+        
+        return FakeProfileResponse(
+            success=True,
+            data=result,
+            country_code=iso_code,
+            country_name=result.get("country_name", "")
+        )
+    
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"Error generating profile: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to generate profile: {str(e)}")
+
+
+@app.post("/api/v1/fake", response_model=FakeProfileResponse, tags=["Profile"])
+async def generate_fake_profile_post(request: FakeProfileRequest):
+    """
+    Generate a fake user profile for the specified country (POST method with JSON body).
+    
+    Supports 70+ countries with country-specific validation and formatting.
+    """
+    try:
+        raw_code = request.country_code.upper()
+        iso_code = normalize_country_code(raw_code)
+        
+        logger.debug(f"Received POST /fake request for country: {raw_code} (normalized: {iso_code})")
+        
+        if not is_valid_iso_code(iso_code):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid ISO country code: {iso_code}. Country codes must be exactly 2 letters (e.g., US, VN, FR)"
+            )
+        
+        # Reset identity tracker for new request
+        tracker.reset()
+        
+        # Generate profile
+        result = generate_python_fields(iso_code)
+        logger.debug(f"Profile fields generated: {list(result.keys())}")
+        
+        # Generate email from name
+        result["email"] = generate_email_from_name(result["full_name"])
+        
+        logger.info(f"Successfully generated profile for {iso_code}: {result.get('full_name', 'N/A')}")
+        
+        return FakeProfileResponse(
+            success=True,
+            data=result,
+            country_code=iso_code,
+            country_name=result.get("country_name", "")
+        )
+    
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"Error generating profile: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to generate profile: {str(e)}")
+
+
+@app.post("/api/v1/gen", response_model=GenCardResponse, tags=["Credit Cards"])
+async def generate_credit_cards(request: GenCardRequest):
+    """
+    Generate credit card numbers with BIN pattern.
+    
+    Supports single BIN, multiple BINs, and full format patterns (BIN|MM|YYYY|CVV).
+    """
+    try:
+        start_time = time.time()
+        
+        # Handle multiple BINs
+        if request.bins:
+            all_cards = []
+            all_bins = []
+            valid_bins = []
+            
+            for bin_input in request.bins:
+                bin_input = bin_input.strip()
+                if not bin_input or not bin_input.replace('x', '').replace('X', '').isdigit():
+                    continue
+                
+                if is_bin_only(bin_input) or is_credit_card_pattern(bin_input):
+                    if is_bin_only(bin_input):
+                        digits_needed = CREDIT_CARD_LENGTH - len(bin_input)
+                        if digits_needed > 0:
+                            bin_pattern = f"{bin_input}{'x' * digits_needed}"
+                        else:
+                            bin_pattern = bin_input[:CREDIT_CARD_LENGTH]
+                    else:
+                        fixed_digits = len(bin_input.replace('x', '').replace('X', ''))
+                        x_needed = CREDIT_CARD_LENGTH - len(bin_input)
+                        if x_needed > 0:
+                            bin_pattern = f"{bin_input}{'x' * x_needed}"
+                        else:
+                            bin_pattern = bin_input[:CREDIT_CARD_LENGTH]
+                    
+                    cards = generate_credit_card_number(bin_pattern, request.quantity)
+                    all_cards.extend(cards)
+                    
+                    bin_prefix = bin_pattern.replace('x', '').replace('X', '')[:BIN_LENGTH]
+                    if len(bin_prefix) < BIN_LENGTH:
+                        bin_prefix = bin_prefix.ljust(BIN_LENGTH, '0')
+                    
+                    bins_for_this = [card[:BIN_LENGTH] for card in cards]
+                    all_bins.extend(bins_for_this)
+                    valid_bins.append(bin_prefix)
+            
+            if not all_cards:
+                raise HTTPException(status_code=400, detail="No valid BINs found")
+            
+            card_data = []
+            for card in all_cards:
+                expiry_month, expiry_year = generate_expiry_date()
+                cvv = generate_cvv()
+                card_data.append(CardData(
+                    card=card,
+                    expiry_month=expiry_month,
+                    expiry_year=expiry_year,
+                    cvv=cvv,
+                    bin=card[:BIN_LENGTH]
+                ))
+            
+            elapsed_time = time.time() - start_time
+            
+            return GenCardResponse(
+                success=True,
+                cards=card_data,
+                total=len(card_data),
+                bins=list(set(all_bins)),
+                execution_time=elapsed_time
+            )
+        
+        # Handle single BIN or pattern
+        if not request.bin:
+            raise HTTPException(status_code=400, detail="Either 'bin' or 'bins' must be provided")
+        
+        bin_pattern = request.bin
+        
+        # Check if it's just a BIN (digits only)
+        if is_bin_only(bin_pattern):
+            digits_needed = CREDIT_CARD_LENGTH - len(bin_pattern)
+            if digits_needed > 0:
+                bin_pattern = f"{bin_pattern}{'x' * digits_needed}"
+            else:
+                bin_pattern = bin_pattern[:CREDIT_CARD_LENGTH]
+            pattern = f"{bin_pattern}|xx|xxxx|xxx"
+        elif '|' in bin_pattern:
+            pattern = bin_pattern
+        elif is_credit_card_pattern(bin_pattern):
+            fixed_digits = len(bin_pattern.replace('x', '').replace('X', ''))
+            x_needed = CREDIT_CARD_LENGTH - len(bin_pattern)
+            if x_needed > 0:
+                bin_pattern = f"{bin_pattern}{'x' * x_needed}"
+            else:
+                bin_pattern = bin_pattern[:CREDIT_CARD_LENGTH]
+            pattern = f"{bin_pattern}|xx|xxxx|xxx"
+        else:
+            pattern = request.pattern or f"{bin_pattern}|xx|xxxx|xxx"
+        
+        # Parse pattern if provided
+        if '|' in pattern:
+            parts = pattern.split('|')
+            if len(parts) != 4:
+                raise HTTPException(status_code=400, detail="Invalid pattern format. Must be: BIN|MM|YYYY|CVV")
+            
+            bin_pattern, mm_pattern, yyyy_pattern, cvv_pattern = parts
+        else:
+            mm_pattern = "xx"
+            yyyy_pattern = "xxxx"
+            cvv_pattern = "xxx"
+        
+        # Extract BIN prefix
+        bin_prefix = bin_pattern.replace('x', '').replace('X', '')[:BIN_LENGTH]
+        if len(bin_prefix) < BIN_LENGTH:
+            bin_prefix = bin_prefix.ljust(BIN_LENGTH, '0')
+        
+        # Generate cards
+        cards = generate_credit_card_number(bin_pattern, request.quantity)
+        
+        # Generate card data
+        card_data = []
+        for card in cards:
+            # Parse MM pattern
+            if mm_pattern.lower() in ['xx', 'xxxx'] or mm_pattern == '':
+                expiry_month, _ = generate_expiry_date()
+            else:
+                try:
+                    expiry_month = f"{int(mm_pattern):02d}"
+                except (ValueError, TypeError):
+                    expiry_month, _ = generate_expiry_date()
+            
+            # Parse YYYY pattern
+            if yyyy_pattern.lower() in ['xxxx', 'xx'] or yyyy_pattern == '':
+                _, expiry_year = generate_expiry_date()
+            else:
+                try:
+                    expiry_year = str(int(yyyy_pattern))
+                except (ValueError, TypeError):
+                    _, expiry_year = generate_expiry_date()
+            
+            # Parse CVV pattern
+            if cvv_pattern.lower() in ['xxx', 'xx', 'xxxx'] or cvv_pattern == '':
+                cvv = generate_cvv()
+            else:
+                try:
+                    cvv = f"{int(cvv_pattern):03d}"
+                except (ValueError, TypeError):
+                    cvv = generate_cvv()
+            
+            card_data.append(CardData(
+                card=card,
+                expiry_month=expiry_month,
+                expiry_year=expiry_year,
+                cvv=cvv,
+                bin=card[:BIN_LENGTH]
+            ))
+        
+        elapsed_time = time.time() - start_time
+        
+        return GenCardResponse(
+            success=True,
+            cards=card_data,
+            total=len(card_data),
+            bin_prefix=bin_prefix,
+            execution_time=elapsed_time
+        )
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error generating credit cards: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to generate credit cards: {str(e)}")
+
+
+@app.get("/api/v1/bin/{bin_code}", response_model=BinInfoResponse, tags=["BIN"])
+async def get_bin_info(bin_code: str = Path(..., description="6-digit BIN code")):
+    """
+    Look up BIN (Bank Identification Number) information.
+    """
+    try:
+        bin_input = bin_code.strip()
+        
+        # Validate 6-digit BIN
+        if not bin_input.isdigit() or len(bin_input) != BIN_LENGTH:
+            raise HTTPException(
+                status_code=400,
+                detail=f"BIN must be exactly 6 digits. Received: {bin_input}"
+            )
+        
+        # Get BIN info
+        bin_info = get_bin_info(bin_input)
+        flag_emoji = get_country_flag_emoji(bin_info['country_code'])
+        
+        logger.info(f"BIN lookup: {bin_input}")
+        
+        return BinInfoResponse(
+            success=True,
+            bin=bin_input,
+            type=bin_info['type'],
+            network=bin_info['network'],
+            level=bin_info['level'],
+            bank=bin_info['bank'],
+            country=bin_info['country'],
+            country_code=bin_info['country_code'],
+            flag_emoji=flag_emoji
+        )
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error looking up BIN: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to look up BIN: {str(e)}")
+
+
+@app.post("/api/v1/iban", response_model=IbanResponse, tags=["IBAN"])
+async def generate_ibans(request: IbanRequest):
+    """
+    Generate IBANs for one or multiple country codes.
+    """
+    try:
+        ibans = []
+        errors = []
+        
+        # Limit to 10 countries
+        country_codes = request.country_codes[:10]
+        
+        for code in country_codes:
+            iso = normalize_country_code(code.upper().strip())
+            if not is_valid_iso_code(iso):
+                errors.append(f"{code}: invalid ISO code")
+                continue
+            
+            try:
+                for _ in range(request.count):
+                    iban_info = generate_iban(iso)
+                    ibans.append(IbanData(
+                        iso=iban_info['iso'],
+                        iban=iban_info['iban'],
+                        country_name=iban_info['country_name'],
+                        flag=iban_info['flag']
+                    ))
+            except IBANGenerationError:
+                errors.append(f"{iso}: unsupported country for IBAN")
+            except Exception as exc:
+                logger.error(f"Failed to generate IBAN for {iso}: {exc}")
+                errors.append(f"{iso}: error - {str(exc)}")
+        
+        logger.info(f"Generated {len(ibans)} IBANs for {country_codes} x{request.count}")
+        
+        return IbanResponse(
+            success=True,
+            ibans=ibans,
+            errors=errors
+        )
+    
+    except Exception as e:
+        logger.error(f"Error generating IBANs: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to generate IBANs: {str(e)}")
+
+
+@app.get("/api/v1/country/{search_term}", response_model=CountryResponse, tags=["Country"])
+async def lookup_country(search_term: str = Path(..., description="Country name or ISO code")):
+    """
+    Look up country information by name or ISO code.
+    """
+    try:
+        search_term_upper = search_term.upper().strip()
+        
+        # First, check if it's a valid ISO code (2 letters)
+        if len(search_term) == 2 and search_term.isalpha():
+            try:
+                country = pycountry.countries.get(alpha_2=search_term_upper)
+                if country:
+                    flag_emoji = get_country_flag_emoji(search_term_upper)
+                    return CountryResponse(
+                        success=True,
+                        search_term=search_term,
+                        results=[CountryInfo(
+                            iso_code=search_term_upper,
+                            country_name=country.name,
+                            flag_emoji=flag_emoji
+                        )],
+                        count=1
+                    )
+            except Exception as e:
+                logger.debug(f"Error looking up ISO code {search_term_upper}: {e}")
+        
+        # Search by country name (case-insensitive partial match)
+        matches = []
+        search_lower = search_term.lower()
+        
+        try:
+            for country in pycountry.countries:
+                if hasattr(country, 'alpha_2') and hasattr(country, 'name'):
+                    country_name_lower = country.name.lower()
+                    if search_lower in country_name_lower or country_name_lower.startswith(search_lower):
+                        matches.append((country.alpha_2, country.name))
+            
+            # Also check aliases
+            if not matches:
+                normalized = normalize_country_code(search_term_upper)
+                if normalized != search_term_upper:
+                    try:
+                        country = pycountry.countries.get(alpha_2=normalized)
+                        if country:
+                            matches.append((normalized, country.name))
+                    except Exception:
+                        pass
+            
+            if not matches:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"No country found matching: {search_term}"
+                )
+            
+            # Limit results
+            if len(matches) > MAX_COUNTRY_SEARCH_RESULTS:
+                matches = matches[:MAX_COUNTRY_SEARCH_RESULTS]
+            
+            results = []
+            for iso_code, country_name in matches:
+                flag_emoji = get_country_flag_emoji(iso_code)
+                results.append(CountryInfo(
+                    iso_code=iso_code,
+                    country_name=country_name,
+                    flag_emoji=flag_emoji
+                ))
+            
+            logger.info(f"Country search: '{search_term}' -> {len(results)} matches")
+            
+            return CountryResponse(
+                success=True,
+                search_term=search_term,
+                results=results,
+                count=len(results)
+            )
+        
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Error in country lookup: {e}")
+            raise HTTPException(status_code=500, detail=f"Failed to search for country: {str(e)}")
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error looking up country: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to look up country: {str(e)}")
+
+
+@app.get("/api/v1/menu", response_model=MenuResponse, tags=["Menu"])
+async def get_menu():
+    """
+    Get list of all available API endpoints.
+    """
+    return MenuResponse(
+        success=True,
+        endpoints={
+            "fake": {
+                "method": "POST",
+                "path": "/api/v1/fake",
+                "description": "Generate fake user profile",
+                "request_body": {
+                    "country_code": "string (required, ISO 3166-1 alpha-2)",
+                    "seed": "integer (optional, for deterministic generation)"
+                }
+            },
+            "gen": {
+                "method": "POST",
+                "path": "/api/v1/gen",
+                "description": "Generate credit card numbers",
+                "request_body": {
+                    "bin": "string (required, BIN pattern)",
+                    "quantity": "integer (optional, default: 10, min: 1, max: 1000)",
+                    "pattern": "string (optional, format: BIN|MM|YYYY|CVV)",
+                    "bins": "array (optional, multiple BINs)"
+                }
+            },
+            "bin": {
+                "method": "GET",
+                "path": "/api/v1/bin/{bin_code}",
+                "description": "Look up BIN information",
+                "path_params": {
+                    "bin_code": "string (required, 6-digit BIN)"
+                }
+            },
+            "iban": {
+                "method": "POST",
+                "path": "/api/v1/iban",
+                "description": "Generate IBANs",
+                "request_body": {
+                    "country_codes": "array (required, list of ISO codes)",
+                    "count": "integer (optional, default: 1, min: 1, max: 50)"
+                }
+            },
+            "country": {
+                "method": "GET",
+                "path": "/api/v1/country/{search_term}",
+                "description": "Look up country information",
+                "path_params": {
+                    "search_term": "string (required, country name or ISO code)"
+                }
+            },
+            "menu": {
+                "method": "GET",
+                "path": "/api/v1/menu",
+                "description": "List all available endpoints"
+            }
+        }
+    )
+
+
+# Error handlers
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request, exc):
+    """Custom HTTP exception handler."""
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=ErrorResponse(
+            success=False,
+            error=exc.detail,
+            detail=None
+        ).model_dump()
+    )
+
+
+@app.exception_handler(Exception)
+async def general_exception_handler(request, exc):
+    """General exception handler."""
+    logger.error(f"Unhandled exception: {exc}")
+    return JSONResponse(
+        status_code=500,
+        content=ErrorResponse(
+            success=False,
+            error="Internal server error",
+            detail=str(exc)
+        ).model_dump()
+    )
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)
+

@@ -2,9 +2,9 @@
 Afghanistan (AF) specific data generation logic.
 PASS 100% (geo+format) + deterministic option.
 - COUNTRY-ISOLATED (no mixing provinces/cities/streets)
-- City/Street -> postal code (Afghanistan has NO standard postal code - optional)
+- Postal code optional/placeholder (no geo mapping - Afghanistan has NO standard postal code)
 - Soft street validation (allows landmark-based address)
-- Deterministic via seed (same seed => same output)
+- Deterministic via seed (same seed + reference_year => same output)
 
 NOTE: Afghanistan is "high edge-case" market:
 - Phone rules are country-specific (+937, no leading 0 after +93)
@@ -13,8 +13,10 @@ NOTE: Afghanistan is "high edge-case" market:
 - Postal code does NOT exist (optional/nullable)
 - National ID is not standardized (Tazkira/e-Tazkira, optional)
 """
+import os
 import random
-from typing import Dict, Any, Optional
+import warnings
+from typing import Dict, Any, Optional, Tuple
 from datetime import date
 
 from .base import get_country_name
@@ -117,6 +119,10 @@ AF_NAMES = {
 # Mobile prefix: 7 (after +93)
 # Common mistake: +9307... (extra 0) - should be +937...
 
+# Base year for deterministic date generation (fixed to avoid time-dependent output)
+# Same seed will produce same DOB regardless of when code runs
+BASE_YEAR = 2024
+
 
 def _generate_af_phone(rng: random.Random) -> str:
     """Generate Afghanistan phone number: +937 + 8 digits (mobile format)"""
@@ -130,19 +136,29 @@ def _generate_af_phone(rng: random.Random) -> str:
 
 
 def _generate_af_name(rng: random.Random, gender: str) -> str:
-    """Generate Afghan name - very flexible: 1-4 words, supports Latin and Arabic script"""
+    """
+    Generate Afghan name - very flexible: 1-4 words, supports Latin and Arabic script.
+    
+    Distribution:
+    - 30% single word (first name only)
+    - 30% first + last (2 words)
+    - 40% first + middle + last (3 words) or first + last (2 words) with Mohammad prefix
+    """
     first = rng.choice(AF_NAMES["male"] if gender == "male" else AF_NAMES["female"])
     
+    # Single random draw for correct probability distribution
+    r = rng.random()
+    
     # 30% chance of single word name
-    if rng.random() < 0.3:
+    if r < 0.3:
         return first
     
     # 30% chance of first + last name (2 words)
-    if rng.random() < 0.5:
+    if r < 0.6:
         last = rng.choice(AF_NAMES["last"])
         return f"{first} {last}"
     
-    # 40% chance of first + middle + last (3-4 words)
+    # 40% chance of first + middle + last (3 words)
     # Common pattern: "Mohammad" + first name + last name
     if first == "Mohammad" or rng.random() < 0.3:
         # Add middle name
@@ -154,9 +170,22 @@ def _generate_af_name(rng: random.Random, gender: str) -> str:
         return f"{first} {last}"
 
 
-def _generate_af_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
+def _generate_af_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, reference_year: Optional[int] = None) -> str:
+    """
+    Generate Afghanistan date of birth.
+    
+    Args:
+        rng: Random instance for deterministic generation
+        min_age: Minimum age (default: 25)
+        max_age: Maximum age (default: 65)
+        reference_year: Reference year for age calculation (default: BASE_YEAR for deterministic output)
+    
+    Returns:
+        Birthday string in YYYY-MM-DD format
+    """
+    if reference_year is None:
+        reference_year = BASE_YEAR
+    birth_year = reference_year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)
     return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
@@ -212,7 +241,8 @@ def _validate_af_profile(profile: Dict[str, Any]) -> bool:
     
     # Check first name against gender (single word names are OK)
     # Only check if gender is provided and name is in Latin script
-    if gender in {"male", "female", "other"}:
+    # "other" or empty gender: skip name-gender matching (edge-case market)
+    if gender in {"male", "female"}:
         first = name_parts[0]
         # Skip "Mohammad" prefix (very common in Afghanistan)
         if first == "Mohammad" and len(name_parts) > 1:
@@ -220,7 +250,7 @@ def _validate_af_profile(profile: Dict[str, Any]) -> bool:
         
         # Only validate if name is in Latin script (not Arabic)
         if re.match(r'^[A-Za-z]+$', first):
-            if gender in {"male", "other"}:
+            if gender == "male":
                 if first not in AF_NAMES["male"]:
                     return False
             elif gender == "female":
@@ -261,8 +291,9 @@ def _validate_af_profile(profile: Dict[str, Any]) -> bool:
         return False
     
     # Basic format check: must contain some letters and be reasonable length
-    # Allow Latin, Arabic script, numbers, spaces, commas, etc.
-    if not re.match(r'^[A-Za-z\u0600-\u06FF0-9\s/.,-]{3,200}$', street_address):
+    # Allow Latin, Arabic script, numbers, spaces, commas, apostrophes, parentheses, etc.
+    # Soft validation: accept common punctuation for landmark-based addresses
+    if not re.match(r'^[A-Za-z\u0600-\u06FF0-9\s/.,\'()-]{3,200}$', street_address):
         return False
     
     # Rule 7: Phone - Must be +937XXXXXXXX (9 digits after +93)
@@ -324,11 +355,129 @@ def _validate_af_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_af_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def _validate_af_admin_consistency() -> Tuple[bool, list[str]]:
+    """
+    Validate consistency and invariants for AF_ADMIN data structure.
+    
+    Checks:
+    - Provinces have non-empty cities
+    - Cities have non-empty areas
+    - Keys are unique (no duplicate province/city/area names)
+    - Data structure is valid (nested dicts)
+    
+    Returns:
+        (is_consistent, list_of_errors): Tuple of consistency status and error messages
+    """
+    errors = []
+    all_provinces = set()
+    all_cities = {}  # city -> province for uniqueness check
+    all_areas = {}  # (province, city) -> areas for uniqueness check
+    
+    for province_name, province_data in AF_ADMIN.items():
+        # Check: Province name uniqueness
+        if province_name in all_provinces:
+            errors.append(f"Duplicate province name: '{province_name}'")
+        all_provinces.add(province_name)
+        
+        # Check: Province has cities
+        cities = province_data.get("cities", {})
+        if not cities:
+            errors.append(f"Province '{province_name}' has no cities defined")
+            continue
+        
+        if not isinstance(cities, dict):
+            errors.append(f"Province '{province_name}' has invalid cities structure")
+            continue
+        
+        # Check all cities in this province
+        for city_name, city_data in cities.items():
+            # Check: City name uniqueness across provinces
+            if city_name in all_cities:
+                existing_province = all_cities[city_name]
+                errors.append(
+                    f"Duplicate city name '{city_name}': found in both "
+                    f"province '{existing_province}' and province '{province_name}'"
+                )
+            else:
+                all_cities[city_name] = province_name
+            
+            # Check: City has areas
+            if not isinstance(city_data, dict):
+                errors.append(
+                    f"City '{city_name}' in province '{province_name}' has invalid data structure"
+                )
+                continue
+            
+            if not city_data:
+                errors.append(
+                    f"City '{city_name}' in province '{province_name}' has no areas defined"
+                )
+                continue
+            
+            # Check all areas in this city
+            for area_name, area_value in city_data.items():
+                # Note: area_value is None (no postcode mapping), which is expected
+                # Check: Area name uniqueness within city
+                city_key = (province_name, city_name)
+                if city_key not in all_areas:
+                    all_areas[city_key] = set()
+                
+                if area_name in all_areas[city_key]:
+                    errors.append(
+                        f"Duplicate area name '{area_name}' in city '{city_name}' "
+                        f"(province '{province_name}')"
+                    )
+                else:
+                    all_areas[city_key].add(area_name)
+    
+    # Sort errors for deterministic output in CI
+    errors.sort()
+    return len(errors) == 0, errors
+
+
+# Validate AF_ADMIN consistency on module load (can be disabled via env var or -O flag)
+# Use __debug__ to disable in optimized mode (python -O)
+# Or set VALIDATE_DATASETS_ON_IMPORT=0 to disable
+_VALIDATE_ON_IMPORT = (
+    __debug__ and os.getenv("VALIDATE_DATASETS_ON_IMPORT", "1") == "1"
+)
+
+if _VALIDATE_ON_IMPORT:
+    # Filter warnings to show only once per module to avoid spam on multiple imports
+    warnings.filterwarnings("once", category=RuntimeWarning, module=__name__)
+    
+    _ADMIN_CONSISTENCY_VALID, _ADMIN_CONSISTENCY_ERRORS = _validate_af_admin_consistency()
+    if not _ADMIN_CONSISTENCY_VALID:
+        # Limit error message size for very large datasets (show top 10 + count)
+        # Errors are already sorted by _validate_af_admin_consistency() for deterministic output
+        error_display = _ADMIN_CONSISTENCY_ERRORS
+        if len(_ADMIN_CONSISTENCY_ERRORS) > 10:
+            error_display = _ADMIN_CONSISTENCY_ERRORS[:10]
+            remaining = len(_ADMIN_CONSISTENCY_ERRORS) - 10
+            error_display.append(f"... and {remaining} more error(s)")
+        
+        warnings.warn(
+            f"AF_ADMIN consistency validation failed with {len(_ADMIN_CONSISTENCY_ERRORS)} error(s):\n"
+            + "\n".join(f"  - {err}" for err in error_display),
+            RuntimeWarning,
+            stacklevel=2
+        )
+
+
+def generate_af_profile(seed: Optional[int] = None, reference_year: Optional[int] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
-    - Same seed => same output 100%
+    - Same seed + reference_year => same output 100%
     - No seed => random but still always passes validation
+    
+    Args:
+        seed: Random seed for deterministic generation
+        reference_year: Reference year for age calculation (default: BASE_YEAR=2024 for deterministic output).
+                       When None, uses BASE_YEAR to ensure same seed produces same DOB regardless of when code runs.
+    
+    Returns:
+        Dict containing AF profile with all required fields (country, name, city, province, gender,
+        birthday, phone, street_address, postal_code). May include optional national_id.
     """
     rng = random.Random(seed)
 
@@ -344,7 +493,7 @@ def generate_af_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     full_name = _generate_af_name(rng, gender)
 
     phone = _generate_af_phone(rng)
-    birthday = _generate_af_dob(rng, 25, 65)
+    birthday = _generate_af_dob(rng, 25, 65, reference_year=reference_year)
     
     # Postal code: Afghanistan has NO standard postal code
     # 70% chance of empty, 30% chance of placeholder

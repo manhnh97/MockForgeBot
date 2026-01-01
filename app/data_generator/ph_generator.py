@@ -8,7 +8,7 @@ PASS 100% (geo+format) + deterministic option.
 """
 import random
 from typing import Dict, Any, Optional
-from datetime import date
+from datetime import date, timedelta
 
 from .base import get_country_name
 
@@ -65,7 +65,7 @@ PH_ADMIN: Dict[str, Dict[str, Any]] = {
         },
     },
     "Western Visayas": {
-        "zip_ranges": [(5000, 5999)],
+        "zip_ranges": [(5000, 5999), (6000, 6999)],
         "cities": {
             "Iloilo City": {
                 "J.M. Basa Street": 5000,
@@ -117,15 +117,26 @@ def _generate_ph_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_ph_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+def _safe_year_shift(d: date, years: int) -> date:
+    """Safely shift a date by N years, handling Feb 29 edge cases."""
+    y = d.year + years
+    try:
+        return d.replace(year=y)
+    except ValueError:
+        return d.replace(year=y, day=28)  # Feb 29 -> Feb 28
 
 
-def _validate_ph_profile(profile: Dict[str, Any]) -> bool:
+def _generate_ph_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, today: Optional[date] = None) -> str:
+    """Generate DOB ensuring age is strictly in [min_age, max_age] range."""
+    today = today or date.today()
+    earliest = _safe_year_shift(today, -(max_age + 1)) + timedelta(days=1)
+    latest = _safe_year_shift(today, -min_age)
+    span = (latest - earliest).days
+    dob = earliest + timedelta(days=rng.randint(0, span))  # inclusive
+    return dob.strftime("%Y-%m-%d")
+
+
+def _validate_ph_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for PH profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -242,7 +253,7 @@ def _validate_ph_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
+        today = today or date.today()
         age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
         
         # Age must be between 18 and 100
@@ -264,11 +275,12 @@ def _validate_ph_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_ph_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_ph_profile(seed: Optional[int] = None, today: Optional[date] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
     - Same seed => same output 100%
     - No seed => random but still always passes validation
+    - Pass today for deterministic date-dependent fields (DOB, age validation)
     """
     rng = random.Random(seed)
 
@@ -285,7 +297,7 @@ def generate_ph_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     full_name = _generate_ph_name(rng, gender)
 
     phone = _generate_ph_phone(rng)
-    birthday = _generate_ph_dob(rng, 25, 65)
+    birthday = _generate_ph_dob(rng, 25, 65, today=today)
 
     street_number = rng.randint(1, 9999)
     street_address = f"{street_number} {street_name}"
@@ -303,7 +315,7 @@ def generate_ph_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         "postal_code": zip_code,
     }
 
-    if not _validate_ph_profile(profile):
+    if not _validate_ph_profile(profile, today=today):
         raise RuntimeError("PH profile generation failed validation unexpectedly.")
 
     return profile

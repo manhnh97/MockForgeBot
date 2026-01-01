@@ -1,0 +1,482 @@
+{
+	"info": {
+		"_postman_id": "mockforgebot-api-collection",
+		"name": "MockForgeBot API",
+		"description": "REST API collection for MockForgeBot - Generate fake user profiles, credit cards, IBANs, and BIN information",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+		"_exporter_id": "mockforgebot"
+	},
+	"item": [
+		{
+			"name": "Root",
+			"request": {
+				"method": "GET",
+				"header": [],
+				"url": {
+					"raw": "{{base_url}}/",
+					"host": [
+						"{{base_url}}"
+					],
+					"path": [
+						""
+					]
+				},
+				"description": "Get API information and available endpoints"
+			},
+			"response": []
+		},
+		{
+			"name": "Profile",
+			"item": [
+				{
+					"name": "Generate Fake Profile (GET)",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/v1/fake?country_code=US",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"fake"
+							],
+							"query": [
+								{
+									"key": "country_code",
+									"value": "US",
+									"description": "ISO 3166-1 alpha-2 country code (e.g., US, FR, JP)"
+								},
+								{
+									"key": "seed",
+									"value": "12345",
+									"description": "Optional seed for deterministic generation",
+									"disabled": true
+								}
+							]
+						},
+						"description": "Generate a fake user profile for the specified country using GET method with query parameters.\n\nSupports 70+ countries with country-specific validation and formatting."
+					},
+					"response": []
+				},
+				{
+					"name": "Generate Fake Profile (POST)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"country_code\": \"US\",\n  \"seed\": 12345\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{base_url}}/api/v1/fake",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"fake"
+							]
+						},
+						"description": "Generate a fake user profile for the specified country using POST method with JSON body.\n\nSupports 70+ countries with country-specific validation and formatting."
+					},
+					"response": []
+				},
+				{
+					"name": "Generate Fake Profile - France",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/v1/fake?country_code=FR",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"fake"
+							],
+							"query": [
+								{
+									"key": "country_code",
+									"value": "FR"
+								}
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Generate Fake Profile - Japan",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/v1/fake?country_code=JP",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"fake"
+							],
+							"query": [
+								{
+									"key": "country_code",
+									"value": "JP"
+								}
+							]
+						}
+					},
+					"response": []
+				}
+			],
+			"description": "Generate fake user profiles for different countries"
+		},
+		{
+			"name": "Credit Cards",
+			"item": [
+				{
+					"name": "Generate Credit Cards",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"bin\": \"415231\",\n  \"quantity\": 10\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{base_url}}/api/v1/gen",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"gen"
+							]
+						},
+						"description": "Generate credit card numbers with BIN pattern.\n\nSupports single BIN, multiple BINs, and full format patterns (BIN|MM|YYYY|CVV)."
+					},
+					"response": []
+				},
+				{
+					"name": "Generate Credit Cards - Multiple BINs",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"bins\": [\"415231\", \"412236\", \"625814\"],\n  \"quantity\": 5\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{base_url}}/api/v1/gen",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"gen"
+							]
+						},
+						"description": "Generate credit cards for multiple BINs"
+					},
+					"response": []
+				},
+				{
+					"name": "Generate Credit Cards - Full Pattern",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"bin\": \"412236xxxx\",\n  \"pattern\": \"412236xxxx|xx|2025|xxx\",\n  \"quantity\": 15\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{base_url}}/api/v1/gen",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"gen"
+							]
+						},
+						"description": "Generate credit cards with full pattern format: BIN|MM|YYYY|CVV"
+					},
+					"response": []
+				}
+			],
+			"description": "Generate credit card numbers with various BIN patterns"
+		},
+		{
+			"name": "BIN",
+			"item": [
+				{
+					"name": "Look up BIN Information",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/v1/bin/412236",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"bin",
+								"412236"
+							]
+						},
+						"description": "Look up BIN (Bank Identification Number) information.\n\nRequires a 6-digit BIN code."
+					},
+					"response": []
+				},
+				{
+					"name": "Look up BIN - 415231",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/v1/bin/415231",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"bin",
+								"415231"
+							]
+						}
+					},
+					"response": []
+				}
+			],
+			"description": "Look up Bank Identification Number information"
+		},
+		{
+			"name": "IBAN",
+			"item": [
+				{
+					"name": "Generate IBANs",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"country_codes\": [\"DE\", \"NL\", \"GB\"],\n  \"count\": 2\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{base_url}}/api/v1/iban",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"iban"
+							]
+						},
+						"description": "Generate IBANs for one or multiple country codes."
+					},
+					"response": []
+				},
+				{
+					"name": "Generate IBAN - Single Country",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"country_codes\": [\"DE\"],\n  \"count\": 1\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{base_url}}/api/v1/iban",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"iban"
+							]
+						}
+					},
+					"response": []
+				}
+			],
+			"description": "Generate valid IBANs for different countries"
+		},
+		{
+			"name": "Country",
+			"item": [
+				{
+					"name": "Look up Country by ISO Code",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/v1/country/US",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"country",
+								"US"
+							]
+						},
+						"description": "Look up country information by ISO code (2 letters)"
+					},
+					"response": []
+				},
+				{
+					"name": "Search Country by Name",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/v1/country/United%20States",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"country",
+								"United States"
+							]
+						},
+						"description": "Search for country information by name (full or partial)"
+					},
+					"response": []
+				},
+				{
+					"name": "Search Country - Germany",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/v1/country/germany",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"country",
+								"germany"
+							]
+						}
+					},
+					"response": []
+				}
+			],
+			"description": "Look up country information by name or ISO code"
+		},
+		{
+			"name": "Menu",
+			"item": [
+				{
+					"name": "Get API Menu",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/v1/menu",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"menu"
+							]
+						},
+						"description": "Get list of all available API endpoints"
+					},
+					"response": []
+				}
+			],
+			"description": "Get API documentation and available endpoints"
+		}
+	],
+	"variable": [
+		{
+			"key": "base_url",
+			"value": "http://localhost:8000",
+			"type": "string"
+		}
+	]
+}
+

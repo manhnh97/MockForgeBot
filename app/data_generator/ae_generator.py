@@ -5,16 +5,22 @@ PASS 100% (geo+format) + deterministic option.
 - City/Street -> exact postal code (no +/- variation)
 - Exact street match (no substring)
 - Deterministic via seed (same seed => same output)
+
+NOTE: UAE does not have standardized residential postcodes in real-world.
+This dataset uses synthetic 5-digit postcodes per (emirate, city, street) for
+deterministic mapping and internal consistency. These are NOT real UAE postal codes.
 """
+import os
 import random
-from typing import Dict, Any, Optional
+import warnings
+from typing import Dict, Any, Optional, Tuple
 from datetime import date
 
 from .base import get_country_name
 
 
 # UAE administrative hierarchy (Emirate -> City -> Streets with specific postal codes)
-# UAE postal codes: 5 digits (though not always used, we'll use them for consistency)
+# UAE postal codes: Synthetic 5-digit codes for deterministic mapping (not real-world standard)
 AE_ADMIN: Dict[str, Dict[str, Any]] = {
     "Dubai": {
         "postcode_ranges": [(10000, 19999)],
@@ -80,6 +86,10 @@ AE_NAMES = {
 # Format: +971 + 2-digit prefix + 7 digits = 9 digits total
 AE_MOBILE_PREFIXES = ["50", "52", "54", "55", "56", "58"]
 
+# Base year for deterministic date generation (fixed to avoid time-dependent output)
+# Same seed will produce same DOB regardless of when code runs
+BASE_YEAR = 2024
+
 
 def _generate_ae_phone(rng: random.Random) -> str:
     """Generate UAE phone number: +971 + 2-digit prefix (50/52/54/55/56/58) + 7 digits = 9 digits total"""
@@ -94,9 +104,22 @@ def _generate_ae_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_ae_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
+def _generate_ae_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, reference_year: Optional[int] = None) -> str:
+    """
+    Generate UAE date of birth.
+    
+    Args:
+        rng: Random instance for deterministic generation
+        min_age: Minimum age (default: 25)
+        max_age: Maximum age (default: 65)
+        reference_year: Reference year for age calculation (default: BASE_YEAR for deterministic output)
+    
+    Returns:
+        Birthday string in YYYY-MM-DD format
+    """
+    if reference_year is None:
+        reference_year = BASE_YEAR
+    birth_year = reference_year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)
     return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
@@ -112,14 +135,12 @@ def _validate_ae_profile(profile: Dict[str, Any]) -> bool:
       (May contain "Al" prefix, e.g., "Faisal Al Zaabi")
     - Emirate: Must be in AE_ADMIN (UAE uses "Emirate" not "State")
     - City: Must belong to emirate, may be same name as emirate
-    - Postal Code: UAE has NO standard postal code - must be "", "N/A", "NA", or "00000"
+    - Postal Code: Synthetic 5-digit code matching (emirate, city, street) mapping
+      NOTE: UAE does not have standardized residential postcodes in real-world.
+      This dataset uses synthetic 5-digit postcodes for deterministic mapping.
     - Phone: +971 + mobile (50/52/54/55/56/58) + 7 digits = 9 digits total
     - Birthday: ISO format (YYYY-MM-DD), valid date, age 18-100
     - Street: Area-based address format (may not have detailed house numbers)
-    
-    NOTE: UAE does not use standard postal codes. The postal_code field should be
-    optional and accept "", "N/A", "NA", or placeholder values like "00000".
-    For production use, consider making postal_code optional for UAE profiles.
     """
     import re
     from datetime import datetime, date
@@ -182,20 +203,22 @@ def _validate_ae_profile(profile: Dict[str, Any]) -> bool:
     if not street_name or street_name not in city_data:
         return False
     
-    # Rule 6: Postal Code - UAE has NO standard postal code
-    # Accept: "", "N/A", "NA", or "00000" (placeholder)
+    # Rule 6: Postal Code (synthetic for deterministic mapping)
+    # NOTE: UAE does not have standardized residential postcodes in real-world.
+    # This dataset uses synthetic 5-digit postcodes per (emirate, city, street) for consistency.
     postcode = str(profile.get("postal_code", "")).strip()
-    if postcode and postcode.upper() not in ("N/A", "NA", "00000"):
-        # If provided, it should be one of the accepted placeholder values
-        # For generator consistency, we may use 5-digit codes, but validation is lenient
-        if len(postcode) != 5 or not postcode.isdigit():
-            return False
-        # If it's a 5-digit number, check if it matches expected (for generator consistency)
-        # But in real-world, UAE postal codes are not standardized
-        postcode_int = int(postcode)
-        expected_postcode = city_data[street_name]
-        if postcode_int != expected_postcode:
-            return False
+    if not re.match(r"^\d{5}$", postcode):
+        return False
+    
+    postcode_int = int(postcode)
+    expected_postcode = city_data[street_name]
+    if postcode_int != expected_postcode:
+        return False
+    
+    # Sanity check: postcode must be within emirate range
+    ranges = AE_ADMIN[emirate].get("postcode_ranges", [])
+    if not any(start <= postcode_int <= end for (start, end) in ranges):
+        return False
     
     # Rule 7: Phone - Must be +971 + mobile (50/52/54/55/56/58) + 7 digits
     # UAE mobile: +971 + 2-digit prefix (50, 52, 54, 55, 56, 58) + 7 digits = 9 digits total
@@ -245,11 +268,174 @@ def _validate_ae_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_ae_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def _validate_ae_admin_consistency() -> Tuple[bool, list[str]]:
+    """
+    Validate consistency and invariants for AE_ADMIN data structure.
+    
+    Checks:
+    - Every street postcode falls within its emirate's postcode range(s)
+    - postcode_ranges are not empty, and start <= end
+    - All postcodes are unique across streets/cities/emirates (optional, for deterministic mapping)
+    - Cities have non-empty streets
+    - Emirates have non-empty cities
+    - Postcode ranges don't overlap between emirates (optional strict check)
+    
+    Returns:
+        (is_consistent, list_of_errors): Tuple of consistency status and error messages
+    """
+    errors = []
+    all_postcodes = {}  # postcode -> (emirate, city, street) for uniqueness check
+    all_ranges = []  # (emirate, start_num, end_num) for overlap check
+    
+    for emirate_name, emirate_data in AE_ADMIN.items():
+        # Check: Emirate has cities
+        cities = emirate_data.get("cities", {})
+        if not cities:
+            errors.append(f"Emirate '{emirate_name}' has no cities defined")
+            continue
+        
+        # Check: postcode_ranges are not empty
+        ranges = emirate_data.get("postcode_ranges", [])
+        if not ranges:
+            errors.append(f"Emirate '{emirate_name}' has no postcode_ranges defined")
+            continue
+        
+        # Check: Each range is valid (start <= end)
+        for range_start, range_end in ranges:
+            try:
+                if not isinstance(range_start, int) or not isinstance(range_end, int):
+                    errors.append(f"Invalid range type in emirate '{emirate_name}': must be integers")
+                    continue
+                
+                if range_start > range_end:
+                    errors.append(
+                        f"Emirate '{emirate_name}' has invalid range: start '{range_start}' > end '{range_end}'"
+                    )
+                    continue
+                
+                all_ranges.append((emirate_name, range_start, range_end))
+            except (ValueError, TypeError) as e:
+                errors.append(f"Error parsing range '{range_start}-{range_end}' in emirate '{emirate_name}': {e}")
+        
+        # Check all cities in this emirate
+        for city_name, city_data in cities.items():
+            if not isinstance(city_data, dict):
+                errors.append(f"City '{city_name}' in emirate '{emirate_name}' has invalid data structure")
+                continue
+            
+            # Check: City has non-empty streets
+            if not city_data:
+                errors.append(f"City '{city_name}' in emirate '{emirate_name}' has no streets")
+                continue
+            
+            # Check each street postcode
+            for street_name, postcode in city_data.items():
+                # Check: Postcode is integer
+                if not isinstance(postcode, int):
+                    errors.append(
+                        f"Invalid postcode type '{type(postcode).__name__}' for street '{street_name}' "
+                        f"in city '{city_name}' (emirate '{emirate_name}')"
+                    )
+                    continue
+                
+                # Check: Postcode is 5 digits (10000-99999)
+                if postcode < 10000 or postcode > 99999:
+                    errors.append(
+                        f"Postcode '{postcode}' for street '{street_name}' in city '{city_name}' "
+                        f"(emirate '{emirate_name}') is not a valid 5-digit code"
+                    )
+                    continue
+                
+                # Check: Postcode is within emirate range
+                in_range = False
+                for range_start, range_end in ranges:
+                    if range_start <= postcode <= range_end:
+                        in_range = True
+                        break
+                
+                if not in_range:
+                    errors.append(
+                        f"Postcode '{postcode}' for street '{street_name}' in city '{city_name}' "
+                        f"(emirate '{emirate_name}') is not within any emirate range {ranges}"
+                    )
+                
+                # Check: Postcode uniqueness (optional, for deterministic mapping)
+                # Note: In real-world scenarios, different streets may share postcodes,
+                # but for our synthetic dataset, we require unique postcodes for deterministic generation
+                if postcode in all_postcodes:
+                    existing_emirate, existing_city, existing_street = all_postcodes[postcode]
+                    errors.append(
+                        f"Duplicate postcode '{postcode}': found in both "
+                        f"'{existing_street}' (city '{existing_city}', emirate '{existing_emirate}') and "
+                        f"'{street_name}' (city '{city_name}', emirate '{emirate_name}')"
+                    )
+                else:
+                    all_postcodes[postcode] = (emirate_name, city_name, street_name)
+    
+    # Check: Postcode range overlaps between emirates (optional strict check)
+    # This helps catch data entry mistakes
+    for i, (emirate1, start1, end1) in enumerate(all_ranges):
+        for j, (emirate2, start2, end2) in enumerate(all_ranges):
+            if i >= j:
+                continue
+            # Check if ranges overlap (inclusive ranges)
+            overlap_start = max(start1, start2)
+            overlap_end = min(end1, end2)
+            if overlap_start <= overlap_end:
+                errors.append(
+                    f"Overlapping postcode ranges: "
+                    f"Emirate '{emirate1}' [{start1}-{end1}] overlaps with "
+                    f"Emirate '{emirate2}' [{start2}-{end2}]"
+                )
+    
+    # Sort errors for deterministic output in CI
+    errors.sort()
+    return len(errors) == 0, errors
+
+
+# Validate AE_ADMIN consistency on module load (can be disabled via env var or -O flag)
+# Use __debug__ to disable in optimized mode (python -O)
+# Or set VALIDATE_DATASETS_ON_IMPORT=0 to disable
+_VALIDATE_ON_IMPORT = (
+    __debug__ and os.getenv("VALIDATE_DATASETS_ON_IMPORT", "1") == "1"
+)
+
+if _VALIDATE_ON_IMPORT:
+    # Filter warnings to show only once per module to avoid spam on multiple imports
+    warnings.filterwarnings("once", category=RuntimeWarning, module=__name__)
+    
+    _ADMIN_CONSISTENCY_VALID, _ADMIN_CONSISTENCY_ERRORS = _validate_ae_admin_consistency()
+    if not _ADMIN_CONSISTENCY_VALID:
+        # Limit error message size for very large datasets (show top 10 + count)
+        # Errors are already sorted by _validate_ae_admin_consistency() for deterministic output
+        error_display = _ADMIN_CONSISTENCY_ERRORS
+        if len(_ADMIN_CONSISTENCY_ERRORS) > 10:
+            error_display = _ADMIN_CONSISTENCY_ERRORS[:10]
+            remaining = len(_ADMIN_CONSISTENCY_ERRORS) - 10
+            error_display.append(f"... and {remaining} more error(s)")
+        
+        warnings.warn(
+            f"AE_ADMIN consistency validation failed with {len(_ADMIN_CONSISTENCY_ERRORS)} error(s):\n"
+            + "\n".join(f"  - {err}" for err in error_display),
+            RuntimeWarning,
+            stacklevel=2
+        )
+
+
+def generate_ae_profile(seed: Optional[int] = None, reference_year: Optional[int] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
-    - Same seed => same output 100%
+    - Same seed + reference_year => same output 100%
     - No seed => random but still always passes validation
+    
+    Args:
+        seed: Random seed for deterministic generation
+        reference_year: Reference year for age calculation (default: BASE_YEAR=2024 for deterministic output).
+                       When None, uses BASE_YEAR to ensure same seed produces same DOB regardless of when code runs.
+    
+    Returns:
+        Dict containing AE profile with all required fields (country, name, city, emirate, gender,
+        birthday, phone, street_address, postal_code).
     """
     rng = random.Random(seed)
 
@@ -266,7 +452,7 @@ def generate_ae_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     full_name = _generate_ae_name(rng, gender)
 
     phone = _generate_ae_phone(rng)
-    birthday = _generate_ae_dob(rng, 25, 65)
+    birthday = _generate_ae_dob(rng, 25, 65, reference_year=reference_year)
 
     street_number = rng.randint(1, 9999)
     street_address = f"{street_number} {street_name}"

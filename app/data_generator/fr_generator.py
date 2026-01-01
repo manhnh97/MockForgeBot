@@ -175,6 +175,10 @@ FR_NAMES = {
 
 FR_PHONE_PREFIX = ["6", "7"]
 
+# Pick any stable anchor you like for seeded determinism.
+# You can also remove this constant and require the caller to pass `today`.
+FR_DETERMINISM_ANCHOR_TODAY = date(2026, 1, 1)
+
 
 def _generate_fr_phone(rng: random.Random) -> str:
     first = rng.choice(FR_PHONE_PREFIX)
@@ -188,15 +192,19 @@ def _generate_fr_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_fr_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
+def _generate_fr_dob(
+    rng: random.Random,
+    today: date,
+    min_age: int = 25,
+    max_age: int = 65
+) -> str:
+    birth_year = today.year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)
     return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
 
-def _validate_fr_profile(profile: Dict[str, Any]) -> bool:
+def _validate_fr_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for FR profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -211,7 +219,9 @@ def _validate_fr_profile(profile: Dict[str, Any]) -> bool:
     - Street: House number + street name format, supports French diacritics and apostrophe
     """
     import re
-    from datetime import datetime, date
+    from datetime import datetime, date as _date
+    
+    today = today or _date.today()
     
     # Rule 1: Full Name - Latin + French diacritics + apostrophe, 2-50 characters
     full_name = str(profile.get("full_name", "")).strip()
@@ -260,8 +270,11 @@ def _validate_fr_profile(profile: Dict[str, Any]) -> bool:
     if len(parts) < 2:
         return False
     
-    # Check that first part is a number
+    # Check that first part is a number and in valid range
     if not parts[0].isdigit():
+        return False
+    num = int(parts[0])
+    if not (1 <= num <= 220):
         return False
     
     street_name = " ".join(parts[1:])  # after house number
@@ -280,8 +293,8 @@ def _validate_fr_profile(profile: Dict[str, Any]) -> bool:
         return False
     
     # Rule 8: CP within recomputed region range
-    lo, hi = region_data["postcode_ranges"][0]
-    if not (lo <= cp_int <= hi):
+    # Support multiple ranges for robustness (though recompute creates single range)
+    if not any(lo <= cp_int <= hi for lo, hi in region_data["postcode_ranges"]):
         return False
     
     # Rule 9: Phone - Must be +33 + mobile (06/07) + 8 digits
@@ -309,7 +322,6 @@ def _validate_fr_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
         age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
         
         # Age must be between 18 and 100
@@ -331,13 +343,17 @@ def _validate_fr_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_fr_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_fr_profile(seed: Optional[int] = None, today: Optional[date] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
     - Same seed => same output 100%
     - No seed => random but still always passes validation
     """
     rng = random.Random(seed)
+
+    # Freeze 'today' for seeded determinism; keep real today for non-seeded randomness.
+    if today is None:
+        today = FR_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
 
     region = rng.choice(list(FR_ADMIN.keys()))
     region_data = FR_ADMIN[region]
@@ -352,7 +368,7 @@ def generate_fr_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     full_name = _generate_fr_name(rng, gender)
 
     phone = _generate_fr_phone(rng)
-    birthday = _generate_fr_dob(rng, 25, 65)
+    birthday = _generate_fr_dob(rng, today, 25, 65)
 
     number = rng.randint(1, 220)
     street_address = f"{number} {street_name}"
@@ -370,7 +386,7 @@ def generate_fr_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         "postal_code": cp,
     }
 
-    if not _validate_fr_profile(profile):
+    if not _validate_fr_profile(profile, today=today):
         raise RuntimeError("FR profile generation failed validation unexpectedly.")
 
     return profile

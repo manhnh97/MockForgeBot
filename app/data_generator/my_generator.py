@@ -18,12 +18,6 @@ MY_ADMIN: Dict[str, Dict[str, Any]] = {
     "Selangor": {
         "postcode_ranges": [(40000, 49999)],
         "cities": {
-            "Kuala Lumpur": {
-                "Jalan Bukit Bintang": 50000,
-                "Jalan Ampang": 50450,
-                "Jalan Tun Razak": 50400,
-                "Jalan Sultan Ismail": 50250,
-            },
             "Petaling Jaya": {
                 "Jalan Utara": 46200,
                 "Jalan Barat": 46000,
@@ -32,6 +26,17 @@ MY_ADMIN: Dict[str, Dict[str, Any]] = {
             "Shah Alam": {
                 "Persiaran Perbandaran": 40000,
                 "Jalan Perbandaran": 40000,
+            },
+        },
+    },
+    "Wilayah Persekutuan Kuala Lumpur": {
+        "postcode_ranges": [(50000, 59999)],
+        "cities": {
+            "Kuala Lumpur": {
+                "Jalan Bukit Bintang": 50000,
+                "Jalan Ampang": 50450,
+                "Jalan Tun Razak": 50400,
+                "Jalan Sultan Ismail": 50250,
             },
         },
     },
@@ -97,6 +102,9 @@ MY_MOBILE_CODES = {"10", "11", "12", "13", "14", "16", "17", "18", "19"}
 # Hotline/service numbers to reject (for OTP/SMS purposes)
 MY_HOTLINE_PREFIXES = ["1300", "1800", "1900"]  # Service numbers, not mobile
 
+# Determinism anchor date for seeded runs
+MY_DETERMINISM_ANCHOR_TODAY = date(2026, 1, 1)
+
 
 def _generate_my_name(rng: random.Random, gender: str, synthetic_mode: bool = True) -> str:
     """Generate Malaysian name from dataset."""
@@ -107,25 +115,28 @@ def _generate_my_name(rng: random.Random, gender: str, synthetic_mode: bool = Tr
 
 def _generate_my_phone(rng: random.Random, synthetic_mode: bool = True) -> str:
     """Generate Malaysia phone number: +60 + mobile code (2 digits) + subscriber (7 or 8 digits)."""
-    code = rng.choice(sorted(MY_MOBILE_CODES))  # 10,11,12...
-    if code == "11":
-        subscriber_len = 8
-    else:
-        subscriber_len = 7
+    while True:
+        code = rng.choice(sorted(MY_MOBILE_CODES))  # 10,11,12...
+        subscriber_len = 8 if code == "11" else 7
 
-    if synthetic_mode:
-        # recognizable non-random pattern for QA; still format-correct
-        subscriber = ("0" * subscriber_len)
-    else:
-        subscriber = "".join(str(rng.randint(0, 9)) for _ in range(subscriber_len))
+        if synthetic_mode:
+            # Recognizable but never triggers 1300/1800/1900
+            subscriber = "12345678" if subscriber_len == 8 else "1234567"
+        else:
+            subscriber = "".join(str(rng.randint(0, 9)) for _ in range(subscriber_len))
 
-    return f"+60{code}{subscriber}"
+        digits = f"{code}{subscriber}"  # digits after +60
+
+        if any(digits.startswith(p) for p in MY_HOTLINE_PREFIXES):
+            # only possible in random mode (or if you change synthetic pattern)
+            continue
+
+        return f"+60{digits}"
 
 
-def _generate_my_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
+def _generate_my_dob(rng: random.Random, today: date, min_age: int = 25, max_age: int = 65) -> str:
     """Generate date of birth in YYYY-MM-DD format."""
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
+    birth_year = today.year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)
     return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
@@ -139,7 +150,7 @@ def _postcode_in_state_range(state_data: Dict[str, Any], postcode: int) -> bool:
     return False
 
 
-def _validate_my_profile(profile: Dict[str, Any]) -> bool:
+def _validate_my_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for MY profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -148,10 +159,10 @@ def _validate_my_profile(profile: Dict[str, Any]) -> bool:
     - Full Name: Latin letters + spaces, 2-50 characters
     - State: Must be in MY_ADMIN (Malaysia uses "State")
     - City: Must belong to state
-    - Postal Code: 5 digits, must be within state postcode_ranges
+    - Postal Code: 5 digits, must match exact street mapping AND within state postcode_ranges
     - Phone: +60 + mobile code (01x) + subscriber, rejects hotline/service numbers
     - Birthday: ISO format (YYYY-MM-DD), valid date, age 18-100
-    - Street: Street name + house number format, may contain synthetic keywords
+    - Street: Exact street name match (last comma-separated component)
     
     NOTE: This generator creates synthetic data (Taman Ujian, synthetic phone patterns).
     For production use, consider adding validation to detect and reject synthetic patterns:
@@ -161,7 +172,8 @@ def _validate_my_profile(profile: Dict[str, Any]) -> bool:
     - Hotline/service numbers (1300, 1800, 1900) - already rejected
     """
     import re
-    from datetime import datetime, date
+    from datetime import datetime, date as _date
+    today = today or _date.today()
     
     # Rule 1: Full Name - Latin letters + spaces, 2-50 characters
     full_name = str(profile.get("full_name", "")).strip()
@@ -202,16 +214,39 @@ def _validate_my_profile(profile: Dict[str, Any]) -> bool:
     if city not in MY_ADMIN[state]["cities"]:
         return False
     
-    # Rule 5: Postal Code - Must be 5 digits AND within state range
+    city_data = MY_ADMIN[state]["cities"][city]
+    
+    # Rule 5: Street - Exact match (last comma-separated component)
+    street = str(profile.get("street_address", "")).strip()
+    if not street:
+        return False
+    
+    # Ensure street address has comma separator (format: "{unit}, {street_name}")
+    if "," not in street:
+        return False
+    
+    # Exact street name is the last comma-separated component
+    street_name = street.split(",")[-1].strip()
+    
+    if street_name not in city_data:
+        return False
+    
+    # Rule 6: Postal Code - Must be 5 digits, match exact street mapping, AND within state range
     postcode_str = str(profile.get("postal_code", "")).strip()
     if len(postcode_str) != 5 or not postcode_str.isdigit():
         return False
     postcode = int(postcode_str)
     
+    # Postal Code must match exact street mapping
+    expected = int(city_data[street_name])
+    if postcode != expected:
+        return False
+    
+    # Optional: keep range check as an extra invariant
     if not _postcode_in_state_range(MY_ADMIN[state], postcode):
         return False
     
-    # Rule 6: Phone - Must be +60 + mobile code (01x) + subscriber
+    # Rule 7: Phone - Must be +60 + mobile code (01x) + subscriber
     phone = str(profile.get("phone", "")).strip()
     if not phone.startswith("+60"):
         return False
@@ -241,15 +276,6 @@ def _validate_my_profile(profile: Dict[str, Any]) -> bool:
     if code != "11" and len(phone_digits) != 9:
         return False
     
-    # Rule 7: Street must contain an allowed street for that city
-    street = str(profile.get("street_address", "")).strip()
-    if not street:
-        return False
-    
-    city_data = MY_ADMIN[state]["cities"][city]
-    if not any(valid.lower() in street.lower() for valid in city_data.keys()):
-        return False
-    
     # Rule 8: Birthday - ISO format (YYYY-MM-DD), valid date, age 18-100
     birthday = str(profile.get("birthday", ""))
     try:
@@ -258,7 +284,6 @@ def _validate_my_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
         age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
         
         # Age must be between 18 and 100
@@ -280,7 +305,7 @@ def _validate_my_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_my_profile(seed: Optional[int] = None, synthetic_mode: bool = True) -> Dict[str, Any]:
+def generate_my_profile(seed: Optional[int] = None, synthetic_mode: bool = True, today: Optional[date] = None) -> Dict[str, Any]:
     """
     Generate a complete Malaysia profile following strict administrative hierarchy.
     Flow: State → City → Street → Postcode → Phone → Name → DOB
@@ -290,6 +315,9 @@ def generate_my_profile(seed: Optional[int] = None, synthetic_mode: bool = True)
     - No seed => random but still always passes validation
     """
     rng = random.Random(seed)
+    
+    if today is None:
+        today = MY_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
 
     state = rng.choice(list(MY_ADMIN.keys()))
     state_data = MY_ADMIN[state]
@@ -303,7 +331,7 @@ def generate_my_profile(seed: Optional[int] = None, synthetic_mode: bool = True)
     full_name = _generate_my_name(rng, gender, synthetic_mode=synthetic_mode)
 
     phone = _generate_my_phone(rng, synthetic_mode=synthetic_mode)
-    birthday = _generate_my_dob(rng, 25, 65)
+    birthday = _generate_my_dob(rng, today, 25, 65)
 
     if synthetic_mode:
         unit = f"No. {rng.randint(1, 99)}, Taman Ujian"
@@ -327,7 +355,7 @@ def generate_my_profile(seed: Optional[int] = None, synthetic_mode: bool = True)
         "postal_code": postcode,
     }
 
-    if not _validate_my_profile(profile):
+    if not _validate_my_profile(profile, today=today):
         raise RuntimeError("MY profile generation failed validation unexpectedly.")
 
     return profile

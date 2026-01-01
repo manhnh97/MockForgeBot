@@ -4,7 +4,7 @@ PASS 100% (geo+format) + deterministic option.
 - COUNTRY-ISOLATED (no mixing regions/cities/streets)
 - City/Street -> exact PSČ (no +/- variation)
 - Exact street match (no substring)
-- Deterministic via seed (same seed => same output)
+- Deterministic via seed (same seed => same output, uses fixed reference date unless overridden)
 """
 import random
 import re
@@ -172,8 +172,25 @@ def _generate_cz_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_cz_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
+def _generate_cz_dob(
+    rng: random.Random,
+    reference_date: date,
+    min_age: int = 25,
+    max_age: int = 65,
+) -> str:
+    """
+    Generate Czech date of birth (deterministic based on reference_date).
+    
+    Args:
+        rng: Random number generator
+        reference_date: Reference date for age calculation
+        min_age: Minimum age (default: 25)
+        max_age: Maximum age (default: 65)
+    
+    Returns:
+        Date of birth in YYYY-MM-DD format
+    """
+    current_year = reference_date.year
     birth_year = current_year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)
@@ -250,60 +267,45 @@ def _validate_cz_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_cz_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_cz_profile(seed: Optional[int] = None, reference_date: Optional[date] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
-    - Same seed => same output 100%
-    - No seed => random but still always passes validation
+    - Same seed => same output 100% (uses fixed reference date unless overridden)
+    - If reference_date is None and seed is provided: defaults to date(2025, 1, 1) for stable determinism
+    - If reference_date is None and seed is None: uses date.today() for non-deterministic but valid generation
+    - If reference_date is provided: uses that date (allows explicit control)
+    
+    Args:
+        seed: Random seed for deterministic generation
+        reference_date: Reference date for DOB calculation. Defaults to date(2025, 1, 1) when seed is provided,
+                       or date.today() when seed is None. Can be explicitly provided to override defaults.
+    
+    Returns:
+        Dictionary containing generated Czech profile data
     """
     rng = random.Random(seed)
-    max_attempts = 50
+    # Use constant date when seed is provided for true determinism across years
+    # Otherwise use today's date for non-seeded generation
+    if reference_date is None:
+        ref_date = date(2025, 1, 1) if seed is not None else date.today()
+    else:
+        ref_date = reference_date
 
-    for attempt in range(max_attempts):
-        kraj = rng.choice(list(CZ_ADMIN.keys()))
-        kraj_data = CZ_ADMIN[kraj]
-
-        city = rng.choice(list(kraj_data["cities"].keys()))
-        street_name = rng.choice(list(kraj_data["cities"][city].keys()))
-        psc_numeric = kraj_data["cities"][city][street_name]
-        psc_formatted = _format_cz_psc(psc_numeric)
-
-        gender = rng.choice(["male", "female"])
-        full_name = _generate_cz_name(rng, gender)
-
-        phone = _generate_cz_phone(rng)
-        birthday = _generate_cz_dob(rng, 25, 65)
-
-        street_number = rng.randint(1, 220)
-        street_address = f"{street_name} {street_number}"
-
-        profile = {
-            "country_iso_code": "CZ",
-            "country_name": get_country_name("CZ"),
-            "full_name": full_name,
-            "city": city,
-            "state_or_region": kraj,
-            "gender": gender,
-            "birthday": birthday,
-            "phone": phone,
-            "street_address": street_address,
-            "postal_code": psc_formatted,
-        }
-
-        if _validate_cz_profile(profile):
-            return profile
-
-    # Fallback: try one more time with a known good combination
-    kraj = rng.choice(list(CZ_ADMIN.keys()))
+    # Use sorted() to ensure determinism independent of dict literal order
+    kraj = rng.choice(sorted(CZ_ADMIN))
     kraj_data = CZ_ADMIN[kraj]
-    city = rng.choice(list(kraj_data["cities"].keys()))
-    street_name = rng.choice(list(kraj_data["cities"][city].keys()))
+
+    city = rng.choice(sorted(kraj_data["cities"]))
+    street_name = rng.choice(sorted(kraj_data["cities"][city]))
     psc_numeric = kraj_data["cities"][city][street_name]
     psc_formatted = _format_cz_psc(psc_numeric)
+
     gender = rng.choice(["male", "female"])
     full_name = _generate_cz_name(rng, gender)
+
     phone = _generate_cz_phone(rng)
-    birthday = _generate_cz_dob(rng, 25, 65)
+    birthday = _generate_cz_dob(rng, ref_date, 25, 65)
+
     street_number = rng.randint(1, 220)
     street_address = f"{street_name} {street_number}"
 
@@ -320,6 +322,7 @@ def generate_cz_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         "postal_code": psc_formatted,
     }
 
+    # Profile should always validate since we only use valid CZ_ADMIN mappings
     if not _validate_cz_profile(profile):
         raise RuntimeError("CZ profile generation failed validation unexpectedly.")
 

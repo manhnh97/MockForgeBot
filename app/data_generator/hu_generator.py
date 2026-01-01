@@ -5,7 +5,7 @@ COUNTRY-ISOLATED GENERATOR - No mixing regions/cities/streets.
 """
 import random
 from typing import Dict, Any, Optional
-from datetime import date
+from datetime import date, datetime, timedelta
 
 from .base import get_country_name
 
@@ -121,15 +121,26 @@ def _generate_hu_name(gender: str, rng: random.Random) -> str:
     return f"{first_name} {last_name}"
 
 
-def _generate_hu_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+def _safe_year_shift(d: date, years: int) -> date:
+    """Safely shift a date by N years, handling Feb 29 edge cases."""
+    y = d.year + years
+    try:
+        return d.replace(year=y)
+    except ValueError:
+        return d.replace(year=y, day=28)  # Feb 29 -> Feb 28
 
 
-def _validate_hu_profile(profile: Dict[str, Any]) -> bool:
+def _generate_hu_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, today: Optional[date] = None) -> str:
+    """Generate DOB ensuring age is strictly in [min_age, max_age] range."""
+    today = today or date.today()
+    earliest = _safe_year_shift(today, -(max_age + 1)) + timedelta(days=1)
+    latest = _safe_year_shift(today, -min_age)
+    span = (latest - earliest).days
+    dob = earliest + timedelta(days=rng.randint(0, span))  # inclusive
+    return dob.strftime("%Y-%m-%d")
+
+
+def _validate_hu_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for HU profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -144,7 +155,6 @@ def _validate_hu_profile(profile: Dict[str, Any]) -> bool:
     - Street: Street name + house number format (may contain Hungarian diacritics)
     """
     import re
-    from datetime import datetime, date
     
     # Rule 1: Full Name - Latin + Hungarian diacritics, 2-50 characters
     full_name = str(profile.get("full_name", "")).strip()
@@ -200,18 +210,24 @@ def _validate_hu_profile(profile: Dict[str, Any]) -> bool:
     if not postcode_matches:
         return False
     
-    # Rule 6: Street validation
+    # Rule 6: Street validation - exact match after stripping house number
     street = str(profile.get("street_address", "")).strip()
-    placeholders = ["Street", "Road", "Utca", "Út", "Unknown", "N/A", ""]
-    if street.lower() in {p.lower() for p in placeholders}:
+    if not street:
         return False
     
-    street_found = False
-    for valid_street in HU_ADMIN[county]["cities"][city]:
-        if valid_street.lower() in street.lower():
-            street_found = True
-            break
-    if not street_found:
+    street_parts = street.split()
+    if len(street_parts) < 2:
+        return False
+    
+    # Extract street name by stripping trailing house number
+    if not street_parts[-1].isdigit():
+        return False
+    
+    street_name = " ".join(street_parts[:-1])
+    
+    # Exact match with casefold() for proper Hungarian diacritic handling
+    valid_streets = {s.casefold() for s in HU_ADMIN[county]["cities"][city]}
+    if street_name.casefold() not in valid_streets:
         return False
     
     # Rule 7: Phone - Must be +36 + mobile (20/30/70) + 7 digits
@@ -238,7 +254,7 @@ def _validate_hu_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
+        today = today or date.today()
         age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
         
         # Age must be between 18 and 100
@@ -260,10 +276,11 @@ def _validate_hu_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_hu_profile(*, seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_hu_profile(*, seed: Optional[int] = None, today: Optional[date] = None) -> Dict[str, Any]:
     """
     Deterministic HU profile generator.
     Same seed => same profile 100%.
+    Pass today for deterministic date-dependent fields (DOB, age validation).
     """
     rng = random.Random(seed)
 
@@ -279,7 +296,7 @@ def generate_hu_profile(*, seed: Optional[int] = None) -> Dict[str, Any]:
     full_name = _generate_hu_name(gender, rng)
 
     phone = _generate_hu_phone(rng)
-    birthday = _generate_hu_dob(rng, 25, 65)
+    birthday = _generate_hu_dob(rng, 25, 65, today=today)
 
     street_number = rng.randint(1, 199)
     street_address = f"{street_name} {street_number}"
@@ -297,7 +314,7 @@ def generate_hu_profile(*, seed: Optional[int] = None) -> Dict[str, Any]:
         "postal_code": postcode,
     }
 
-    if not _validate_hu_profile(profile):
+    if not _validate_hu_profile(profile, today=today):
         raise RuntimeError("Generated HU profile failed validation (bug).")
 
     return profile

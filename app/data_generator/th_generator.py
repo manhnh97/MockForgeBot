@@ -48,6 +48,7 @@ TH_ADMIN: Dict[str, Dict[str, Any]] = {
             },
         },
     },
+    # NOTE: Pattaya is modeled as a "province" here to keep your existing hierarchy stable.
     "Pattaya": {
         "postcode_ranges": [(20000, 20999)],
         "cities": {
@@ -79,12 +80,15 @@ TH_NAMES = {
     ],
 }
 
-# Thailand mobile phone prefixes (after +66): typically 9 digits starting with 8 or 9
+# Thailand mobile phone prefixes (after +66): 9 digits total, first digit usually 8 or 9
 TH_MOBILE_PREFIX = ["8", "9"]
+
+# Determinism anchor for seeded runs
+TH_DETERMINISM_ANCHOR_TODAY = date(2026, 1, 1)
 
 
 def _generate_th_phone(rng: random.Random) -> str:
-    """Generate Thailand phone number: +66 + 9 digits (mobile starts with 8 or 9)"""
+    """Generate Thailand phone number: +66 + 9 digits (mobile starts with 8 or 9)."""
     mobile_digit = rng.choice(TH_MOBILE_PREFIX)
     rest = "".join(str(rng.randint(0, 9)) for _ in range(8))
     return f"+66{mobile_digit}{rest}"
@@ -96,54 +100,77 @@ def _generate_th_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_th_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
+def _generate_th_dob(
+    rng: random.Random,
+    today: date,
+    min_age: int = 25,
+    max_age: int = 65
+) -> str:
+    birth_year = today.year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)
     return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
 
-def _validate_th_profile(profile: Dict[str, Any]) -> bool:
-    # Postal code format: 5 digits
-    postcode = str(profile.get("postal_code", ""))
-    if len(postcode) != 5 or not postcode.isdigit():
-        return False
-    postcode_int = int(postcode)
+def _postcode_in_province_range(province_data: Dict[str, Any], postcode: int) -> bool:
+    for lo, hi in province_data.get("postcode_ranges", []):
+        if lo <= postcode <= hi:
+            return True
+    return False
+
+
+def _validate_th_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
+    import re
+    from datetime import datetime, date as _date
+
+    today = today or _date.today()
 
     # Province exists
-    province = profile.get("state_or_region", "")
+    province = str(profile.get("state_or_region", "")).strip()
     if province not in TH_ADMIN:
         return False
+    province_data = TH_ADMIN[province]
 
     # City exists in province
-    city = profile.get("city", "")
-    if city not in TH_ADMIN[province]["cities"]:
+    city = str(profile.get("city", "")).strip()
+    if city not in province_data["cities"]:
         return False
+    city_data = province_data["cities"][city]
 
-    # Street exact match
+    # Street address: require leading number + exact street name
     street_address = str(profile.get("street_address", "")).strip()
     if not street_address:
         return False
+
     parts = street_address.split()
     if len(parts) < 2:
         return False
-    # Extract street name: remove leading number (e.g., "1234 Street Name" -> "Street Name")
-    if parts[0].isdigit():
-        street_name = " ".join(parts[1:])  # Skip number, take rest
-    else:
-        street_name = " ".join(parts)  # No number prefix, use all
 
-    city_data = TH_ADMIN[province]["cities"][city]
+    house_no = parts[0]
+    if not house_no.isdigit():
+        return False
+    house_int = int(house_no)
+    if not (1 <= house_int <= 999):
+        return False
+
+    street_name = " ".join(parts[1:]).strip()
     if street_name not in city_data:
         return False
 
-    # Postal code must match street
-    expected_postcode = city_data[street_name]
+    # Postal code format + exact street mapping + in-province range
+    postcode_str = str(profile.get("postal_code", "")).strip()
+    if len(postcode_str) != 5 or not postcode_str.isdigit():
+        return False
+    postcode_int = int(postcode_str)
+
+    expected_postcode = int(city_data[street_name])
     if postcode_int != expected_postcode:
         return False
 
-    # Phone: +66 + 9 digits (mobile starts with 8 or 9)
+    if not _postcode_in_province_range(province_data, postcode_int):
+        return False
+
+    # Phone: +66 + 9 digits, first digit 8 or 9
     phone = str(profile.get("phone", "")).replace(" ", "").replace("-", "")
     if not phone.startswith("+66"):
         return False
@@ -153,11 +180,12 @@ def _validate_th_profile(profile: Dict[str, Any]) -> bool:
     if digits[0] not in TH_MOBILE_PREFIX:
         return False
 
-    # Name matches gender (Thai names are in Thai script)
+    # Gender + first name check
     gender = str(profile.get("gender", "")).lower().strip()
     full_name = str(profile.get("full_name", "")).strip()
     if gender not in {"male", "female"}:
         return False
+
     name_parts = full_name.split()
     if len(name_parts) < 2:
         return False
@@ -167,16 +195,35 @@ def _validate_th_profile(profile: Dict[str, Any]) -> bool:
     if gender == "female" and first not in TH_NAMES["female"]:
         return False
 
+    # Birthday: ISO, valid, not future, age 18-100
+    birthday = str(profile.get("birthday", "")).strip()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", birthday):
+        return False
+    try:
+        birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
+    except ValueError:
+        return False
+
+    if birth_date > today:
+        return False
+
+    age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
+    if age < 18 or age > 100:
+        return False
+
     return True
 
 
-def generate_th_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_th_profile(seed: Optional[int] = None, today: Optional[date] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
-    - Same seed => same output 100%
+    - Same seed => same output 100% (time-stable via anchor)
     - No seed => random but still always passes validation
     """
     rng = random.Random(seed)
+
+    if today is None:
+        today = TH_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
 
     province = rng.choice(list(TH_ADMIN.keys()))
     province_data = TH_ADMIN[province]
@@ -185,13 +232,13 @@ def generate_th_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     city_data = province_data["cities"][city]
 
     street_name = rng.choice(list(city_data.keys()))
-    postcode = f"{city_data[street_name]:05d}"
+    postcode = f"{int(city_data[street_name]):05d}"
 
     gender = rng.choice(["male", "female"])
     full_name = _generate_th_name(rng, gender)
 
     phone = _generate_th_phone(rng)
-    birthday = _generate_th_dob(rng, 25, 65)
+    birthday = _generate_th_dob(rng, today, 25, 65)
 
     street_number = rng.randint(1, 999)
     street_address = f"{street_number} {street_name}"
@@ -209,15 +256,11 @@ def generate_th_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         "postal_code": postcode,
     }
 
-    if not _validate_th_profile(profile):
+    if not _validate_th_profile(profile, today=today):
         raise RuntimeError("TH profile generation failed validation unexpectedly.")
 
     return profile
 
 
 # Export postal code ranges for compatibility
-TH_POSTCODE_RANGES = {
-    province: data["postcode_ranges"]
-    for province, data in TH_ADMIN.items()
-}
-
+TH_POSTCODE_RANGES = {province: data["postcode_ranges"] for province, data in TH_ADMIN.items()}

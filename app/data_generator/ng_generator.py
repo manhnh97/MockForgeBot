@@ -15,9 +15,12 @@ NOTE: Nigeria is "mobile-first & landmark-based" market:
 """
 import random
 from typing import Dict, Any, Optional
-from datetime import date
+from datetime import date, timedelta
 
 from .base import get_country_name
+
+# Determinism anchor for seeded runs
+NG_DETERMINISM_ANCHOR_TODAY = date(2026, 1, 1)
 
 
 # Nigeria administrative hierarchy (State/FCT -> City/LGA -> Streets with postal codes)
@@ -125,7 +128,7 @@ NG_NAMES = {
 }
 
 # Nigeria mobile phone prefixes (after +234): MTN, Airtel, Glo, 9mobile
-# Format: +234 + mobile prefix (7/8/9) + 9 digits = 13 digits total
+# Format: +234 + 3-digit mobile prefix + 7 digits = 10 digits after +234 (13 digits total, not counting '+')
 # Mobile prefixes:
 # MTN: 803, 806, 813, 814, 816, 903, 906
 # Airtel: 701, 708, 802, 808
@@ -144,12 +147,13 @@ NG_MOBILE_PREFIXES = [
 
 
 def _generate_ng_phone(rng: random.Random) -> str:
-    """Generate Nigeria phone number: +234 + mobile prefix (3 digits) + 8 digits = 11 digits after +234"""
-    # Format: +234 + 3-digit mobile prefix + 8 digits = 11 digits after +234 = 13 digits total (not counting +)
-    # Mobile prefix must be in NG_MOBILE_PREFIXES
-    prefix = rng.choice(NG_MOBILE_PREFIXES)
-    # Generate 8 digits (total 11 digits after +234)
-    rest = "".join(str(rng.randint(0, 9)) for _ in range(8))
+    """
+    Generate Nigeria phone number: +234 + 3-digit mobile prefix + 7 digits
+    => 10 digits after +234 (13 digits total, not counting '+')
+    Example: +2348031234567
+    """
+    prefix = rng.choice(NG_MOBILE_PREFIXES)  # 3 digits
+    rest = "".join(str(rng.randint(0, 9)) for _ in range(7))  # 7 digits
     return f"+234{prefix}{rest}"
 
 
@@ -157,31 +161,54 @@ def _generate_ng_name(rng: random.Random, gender: str) -> str:
     """Generate Nigerian name - very flexible: 1-4 words, English/local names"""
     first = rng.choice(NG_NAMES["male"] if gender == "male" else NG_NAMES["female"])
     
-    # 25% chance of single word name
-    if rng.random() < 0.25:
+    # Use single roll for correct probabilities
+    roll = rng.random()
+    if roll < 0.25:
+        # 25% chance of single word name
         return first
-    
-    # 30% chance of first + last name (2 words)
-    if rng.random() < 0.55:
+    elif roll < 0.55:
+        # 30% chance of first + last name (2 words)
         last = rng.choice(NG_NAMES["last"])
         return f"{first} {last}"
-    
-    # 45% chance of first + middle + last (3-4 words)
-    # Common pattern: first + middle + last
-    middle = rng.choice(NG_NAMES["male"] if gender == "male" else NG_NAMES["female"])
-    last = rng.choice(NG_NAMES["last"])
-    return f"{first} {middle} {last}"
+    else:
+        # 45% chance of first + middle + last (3 words)
+        middle = rng.choice(NG_NAMES["male"] if gender == "male" else NG_NAMES["female"])
+        last = rng.choice(NG_NAMES["last"])
+        return f"{first} {middle} {last}"
 
 
-def _generate_ng_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+def _safe_year_shift(d: date, years: int) -> date:
+    """Safely shift a date by years, handling Feb 29 edge cases."""
+    y = d.year + years
+    try:
+        return d.replace(year=y)
+    except ValueError:
+        # Handle Feb 29 -> Feb 28 for non-leap years
+        return d.replace(year=y, day=28)
 
 
-def _validate_ng_profile(profile: Dict[str, Any]) -> bool:
+def _generate_ng_dob(
+    rng: random.Random,
+    today: date,
+    min_age: int = 25,
+    max_age: int = 65,
+) -> str:
+    """
+    Generate a date of birth that ensures the person's age on 'today' is strictly
+    within [min_age, max_age] inclusive.
+    """
+    # Birthdate must be between:
+    # earliest = today - (max_age+1 years) + 1 day  (age <= max_age)
+    # latest   = today - min_age years              (age >= min_age)
+    earliest = _safe_year_shift(today, -(max_age + 1)) + timedelta(days=1)
+    latest = _safe_year_shift(today, -min_age)
+
+    span = (latest - earliest).days
+    dob = earliest + timedelta(days=rng.randint(0, span))  # inclusive
+    return dob.strftime("%Y-%m-%d")
+
+
+def _validate_ng_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for NG profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -204,7 +231,9 @@ def _validate_ng_profile(profile: Dict[str, Any]) -> bool:
     - NIN: Important for KYC but should not hard-block signup
     """
     import re
-    from datetime import datetime, date
+    from datetime import datetime, date as _date
+    
+    today = today or _date.today()
     
     # Rule 1: Full Name - Latin letters + spaces, 2-80 characters
     # IMPORTANT: Very flexible - 1-4 words allowed, no middle/last name required
@@ -229,11 +258,15 @@ def _validate_ng_profile(profile: Dict[str, Any]) -> bool:
     
     # Check first name against gender (single word names are OK)
     first = name_parts[0]
-    if gender in {"male", "other"}:
+    if gender == "male":
         if first not in NG_NAMES["male"]:
             return False
     elif gender == "female":
         if first not in NG_NAMES["female"]:
+            return False
+    else:  # "", "other", or empty
+        # Allow first name from either list for other/blank gender
+        if first not in NG_NAMES["male"] and first not in NG_NAMES["female"]:
             return False
     
     # Rule 3: State exists - Nigeria has State/FCT (not like US standardization)
@@ -269,11 +302,15 @@ def _validate_ng_profile(profile: Dict[str, Any]) -> bool:
     if not re.match(r'^[A-Za-z0-9\s/.,-]{3,200}$', street_address):
         return False
     
-    # Rule 7: Phone - Must be +234 + mobile (7/8/9) + 9 digits = 11 digits after +234 = 13 digits total (not counting +)
+    # Rule 7: Phone - Must be +234 + 3-digit mobile prefix + 7 digits = 10 digits after +234
     # CRITICAL: NO leading 0 after +234 (common mistake: +23408... should be +23480...)
     phone = str(profile.get("phone", "")).strip()
     
-    # Normalize: Remove 00234/234 prefix if present (convert to +234)
+    # Accept common local format: 0 + 10 digits (e.g. 08031234567)
+    if phone.startswith("0") and len(phone) == 11 and phone.isdigit():
+        phone = "+234" + phone[1:]
+    
+    # Normalize: 00234 / 234 -> +234
     if phone.startswith("00234"):
         phone = "+234" + phone[5:]
     elif phone.startswith("234") and not phone.startswith("+234"):
@@ -285,12 +322,11 @@ def _validate_ng_profile(profile: Dict[str, Any]) -> bool:
     # Extract digits after +234
     phone_digits = phone[4:].replace(" ", "").replace("-", "")
     
-    # Must be 11 digits after +234 (13 digits total not counting +)
-    if len(phone_digits) != 11 or not phone_digits.isdigit():
+    # Must be 10 digits after +234
+    if len(phone_digits) != 10 or not phone_digits.isdigit():
         return False
     
-    # First digit after +234 must be 7, 8, or 9 (mobile prefix)
-    # CRITICAL: Must NOT start with 0 (common mistake: +23408...)
+    # Must NOT start with 0; must start with 7/8/9
     if phone_digits[0] not in ["7", "8", "9"]:
         return False
     
@@ -307,7 +343,8 @@ def _validate_ng_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
+        if birth_date > today:
+            return False
         age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
         
         # Age must be at least 18
@@ -319,10 +356,6 @@ def _validate_ng_profile(profile: Dict[str, Any]) -> bool:
             # Check if it's a leap year
             if not (birth_date.year % 4 == 0 and (birth_date.year % 100 != 0 or birth_date.year % 400 == 0)):
                 return False
-        
-        # Date must not be in the future
-        if birth_date > today:
-            return False
     except (ValueError, TypeError):
         return False
     
@@ -338,13 +371,20 @@ def _validate_ng_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_ng_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_ng_profile(seed: Optional[int] = None, today: Optional[date] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
-    - Same seed => same output 100%
+    - Same seed => same output 100% (time-stable via anchor)
     - No seed => random but still always passes validation
+    
+    Args:
+        seed: Random seed for deterministic generation
+        today: Reference date for DOB calculation (default: anchor date if seeded, else date.today())
     """
     rng = random.Random(seed)
+
+    if today is None:
+        today = NG_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
 
     state = rng.choice(list(NG_ADMIN.keys()))
     state_data = NG_ADMIN[state]
@@ -365,7 +405,7 @@ def generate_ng_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     full_name = _generate_ng_name(rng, gender)
 
     phone = _generate_ng_phone(rng)
-    birthday = _generate_ng_dob(rng, 25, 65)
+    birthday = _generate_ng_dob(rng, today, 25, 65)
     
     # NIN (National ID) - Optional, 50% chance
     nin = ""
@@ -401,7 +441,7 @@ def generate_ng_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     if nin:
         profile["nin"] = nin
 
-    if not _validate_ng_profile(profile):
+    if not _validate_ng_profile(profile, today=today):
         raise RuntimeError("NG profile generation failed validation unexpectedly.")
 
     return profile

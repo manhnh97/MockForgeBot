@@ -131,6 +131,17 @@ def phone_ae() -> str:
     return f"+971 5{random.randint(0,9)} {rand_digits(3)} {rand_digits(4)}"
 
 
+def phone_mm() -> str:
+    # Myanmar mobile: +95 9xxxxxxxxx
+    return f"+95 9{rand_digits(8)}"
+
+
+def phone_gr() -> str:
+    # Greece mobile: +30 6xxxxxxxxx or +30 9xxxxxxxxx
+    prefix = random.choice(["6", "9"])
+    return f"+30 {prefix}{rand_digits(9)}"
+
+
 # =========================
 # Registry
 # =========================
@@ -166,7 +177,6 @@ PHONE_GENERATORS: dict[str, Callable[[], str]] = {
     "AT": lambda: phone_us_ca("43"),
     "CH": lambda: phone_us_ca("41"),
     "PT": lambda: phone_us_ca("351"),
-    "GR": lambda: phone_us_ca("30"),
     "BE": lambda: phone_us_ca("32"),
     "RO": lambda: phone_us_ca("40"),
     "HU": lambda: phone_us_ca("36"),
@@ -192,6 +202,8 @@ PHONE_GENERATORS: dict[str, Callable[[], str]] = {
     "UA": lambda: phone_us_ca("380"),
     "PH": lambda: phone_us_ca("63"),
     "MY": lambda: phone_us_ca("60"),
+    "MM": phone_mm,
+    "GR": phone_gr,
     "TW": lambda: phone_us_ca("886"),
 }
 

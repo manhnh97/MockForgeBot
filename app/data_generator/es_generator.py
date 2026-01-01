@@ -199,6 +199,10 @@ ES_NAMES = {
 
 ES_PHONE_PREFIX = ["6", "7"]
 
+# Pick any stable anchor you like for seeded determinism.
+# You can also remove this constant and require the caller to pass `today`.
+ES_DETERMINISM_ANCHOR_TODAY = date(2026, 1, 1)
+
 
 def _generate_es_phone(rng: random.Random) -> str:
     prefix = rng.choice(ES_PHONE_PREFIX)
@@ -213,15 +217,19 @@ def _generate_es_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last1} {last2}"
 
 
-def _generate_es_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
+def _generate_es_dob(
+    rng: random.Random,
+    today: date,
+    min_age: int = 25,
+    max_age: int = 65
+) -> str:
+    birth_year = today.year - rng.randint(min_age, max_age)
     birth_month = rng.randint(1, 12)
     birth_day = rng.randint(1, 28)
     return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
 
-def _validate_es_profile(profile: Dict[str, Any]) -> bool:
+def _validate_es_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for ES profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -237,7 +245,9 @@ def _validate_es_profile(profile: Dict[str, Any]) -> bool:
     - Street: Format "street_name, number", supports Spanish diacritics
     """
     import re
-    from datetime import datetime, date
+    from datetime import datetime, date as _date
+    
+    today = today or _date.today()
     
     # Rule 1: Full Name - Latin + Spanish diacritics + spaces, 2-70 characters
     full_name = str(profile.get("full_name", "")).strip()
@@ -291,11 +301,19 @@ def _validate_es_profile(profile: Dict[str, Any]) -> bool:
         return False
     
     parts = [p.strip() for p in street_address.split(",")]
-    if len(parts) < 2:
+    # Require exactly two parts: "{street_name}, {number}"
+    if len(parts) != 2:
         return False
     
     street_name = parts[0]
     if street_name not in comunidad_data["cities"][city]:
+        return False
+    
+    # Validate street number is numeric and in valid range
+    street_number = parts[1]
+    if not street_number.isdigit():
+        return False
+    if not (1 <= int(street_number) <= 200):
         return False
     
     # Rule 7: Exact CP mapping - postal code must match exact street
@@ -304,6 +322,8 @@ def _validate_es_profile(profile: Dict[str, Any]) -> bool:
         return False
     
     # Rule 8: CP within comunidad zip_range (recomputed to guarantee this)
+    # NOTE: This check is redundant since Rule 7 already validates exact CP mapping,
+    # but kept as a belt-and-suspenders invariant check.
     zmin, zmax = comunidad_data["zip_range"]
     if not (zmin <= cp_int <= zmax):
         return False
@@ -332,7 +352,6 @@ def _validate_es_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
         age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
         
         # Age must be between 18 and 100
@@ -354,13 +373,17 @@ def _validate_es_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_es_profile(seed: Optional[int] = None) -> Dict[str, Any]:
+def generate_es_profile(seed: Optional[int] = None, today: Optional[date] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
     - Same seed => same output 100%
     - No seed => random but still always passes validation
     """
     rng = random.Random(seed)
+
+    # Freeze 'today' for seeded determinism; keep real today for non-seeded randomness.
+    if today is None:
+        today = ES_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
 
     comunidad = rng.choice(list(ES_ADMIN.keys()))
     comunidad_data = ES_ADMIN[comunidad]
@@ -375,7 +398,7 @@ def generate_es_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     full_name = _generate_es_name(rng, gender)
 
     phone = _generate_es_phone(rng)
-    birthday = _generate_es_dob(rng, 25, 65)
+    birthday = _generate_es_dob(rng, today, 25, 65)
 
     street_number = rng.randint(1, 200)
     street_address = f"{street_name}, {street_number}"
@@ -393,7 +416,7 @@ def generate_es_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         "postal_code": cp,
     }
 
-    if not _validate_es_profile(profile):
+    if not _validate_es_profile(profile, today=today):
         raise RuntimeError("ES profile generation failed validation unexpectedly.")
 
     return profile

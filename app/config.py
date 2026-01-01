@@ -53,18 +53,30 @@ class Config:
         """
         Validate that required configuration is present.
         
+        For API mode, Telegram config is optional.
+        For Bot mode, Telegram config is required.
+        
         Returns:
             True if configuration is valid, False otherwise
         """
-        required = [
-            ("TELEGRAM_API_ID", cls.TELEGRAM_API_ID),
-            ("TELEGRAM_API_HASH", cls.TELEGRAM_API_HASH),
-            ("TELEGRAM_BOT_TOKEN", cls.TELEGRAM_BOT_TOKEN),
-        ]
+        # Telegram config is optional for API-only mode
+        # If any Telegram config is set, all must be set
+        has_telegram_config = any([
+            cls.TELEGRAM_API_ID,
+            cls.TELEGRAM_API_HASH,
+            cls.TELEGRAM_BOT_TOKEN
+        ])
         
-        for name, value in required:
-            if not value:
-                return False
+        if has_telegram_config:
+            required = [
+                ("TELEGRAM_API_ID", cls.TELEGRAM_API_ID),
+                ("TELEGRAM_API_HASH", cls.TELEGRAM_API_HASH),
+                ("TELEGRAM_BOT_TOKEN", cls.TELEGRAM_BOT_TOKEN),
+            ]
+            
+            for name, value in required:
+                if not value:
+                    return False
         
         return True
     
