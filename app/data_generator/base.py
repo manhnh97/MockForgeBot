@@ -548,6 +548,10 @@ def get_bin_info(bin_prefix: str) -> Dict[str, str]:
 # Vietnamese titles to filter out (these are NOT names)
 _VN_TITLES = ['bác', 'chú', 'anh', 'chị', 'cô', 'dì', 'ông', 'bà', 'em', 'cháu', 'thầy', 'cô giáo']
 
+# Cache for Mimesis Person and Faker instances (performance optimization for concurrent requests)
+_person_cache: Dict[Any, Any] = {}
+_faker_cache: Dict[str, Any] = {}
+
 def _filter_vietnamese_titles(name: str, iso_code: str) -> str:
     """Filter out Vietnamese honorific titles from generated names."""
     if iso_code.upper() != "VN":
@@ -555,6 +559,48 @@ def _filter_vietnamese_titles(name: str, iso_code: str) -> str:
     name_parts = name.split()
     filtered_parts = [part for part in name_parts if part.lower() not in _VN_TITLES]
     return " ".join(filtered_parts) if filtered_parts else name
+
+def _get_cached_person(locale) -> Optional[Person]:
+    """
+    Get cached Person instance for locale.
+    Safe for concurrent reads; cache population may race (duplicate initialization) but is benign.
+    Uses get → create → setdefault pattern to avoid evaluating expensive constructor on every miss.
+    """
+    if not MIMESIS_AVAILABLE or Person is None:
+        return None
+    # Check cache first (fast path)
+    obj = _person_cache.get(locale)
+    if obj is not None:
+        return obj
+    # Cache miss: create instance, then use setdefault to handle races
+    try:
+        obj = Person(locale)
+        _person_cache.setdefault(locale, obj)
+        # Return what's actually in cache (may be different instance if race occurred)
+        return _person_cache[locale]
+    except Exception:
+        return None
+
+def _get_cached_faker(locale: str) -> Optional[Faker]:
+    """
+    Get cached Faker instance for locale.
+    Safe for concurrent reads; cache population may race (duplicate initialization) but is benign.
+    Uses get → create → setdefault pattern to avoid evaluating expensive constructor on every miss.
+    """
+    if not FAKER_AVAILABLE or Faker is None:
+        return None
+    # Check cache first (fast path)
+    obj = _faker_cache.get(locale)
+    if obj is not None:
+        return obj
+    # Cache miss: create instance, then use setdefault to handle races
+    try:
+        obj = Faker(locale)
+        _faker_cache.setdefault(locale, obj)
+        # Return what's actually in cache (may be different instance if race occurred)
+        return _faker_cache[locale]
+    except Exception:
+        return None
 
 def _get_mimesis_locale(iso_code: str):
     """
@@ -789,26 +835,26 @@ def generate_full_name(iso_code: str, gender: Optional[str] = None) -> Tuple[str
         try:
             locale = _get_mimesis_locale(iso_code)
             if locale is not None:
-                person = Person(locale)
-                
-                if gender and gender.lower() in ['male', 'female']:
-                    try:
-                        if gender.lower() == 'male':
-                            first_name = person.first_name(gender=MimesisGender.MALE)
-                            last_name = person.last_name()
-                            name = _filter_vietnamese_titles(f"{first_name} {last_name}", iso_code)
-                            return (name, 'male')
-                        elif gender.lower() == 'female':
-                            first_name = person.first_name(gender=MimesisGender.FEMALE)
-                            last_name = person.last_name()
-                            name = _filter_vietnamese_titles(f"{first_name} {last_name}", iso_code)
-                            return (name, 'female')
-                    except Exception:
-                        pass
-                
-                name = _filter_vietnamese_titles(person.full_name(), iso_code)
-                inferred_gender = infer_gender_from_name(name)
-                return (name, inferred_gender)
+                person = _get_cached_person(locale)
+                if person:
+                    if gender and gender.lower() in ['male', 'female']:
+                        try:
+                            if gender.lower() == 'male':
+                                first_name = person.first_name(gender=MimesisGender.MALE)
+                                last_name = person.last_name()
+                                name = _filter_vietnamese_titles(f"{first_name} {last_name}", iso_code)
+                                return (name, 'male')
+                            elif gender.lower() == 'female':
+                                first_name = person.first_name(gender=MimesisGender.FEMALE)
+                                last_name = person.last_name()
+                                name = _filter_vietnamese_titles(f"{first_name} {last_name}", iso_code)
+                                return (name, 'female')
+                        except Exception:
+                            pass
+                    
+                    name = _filter_vietnamese_titles(person.full_name(), iso_code)
+                    inferred_gender = infer_gender_from_name(name)
+                    return (name, inferred_gender)
         except Exception:
             pass
     
@@ -816,7 +862,9 @@ def generate_full_name(iso_code: str, gender: Optional[str] = None) -> Tuple[str
     if FAKER_AVAILABLE:
         try:
             locale = get_faker_locale(iso_code)
-            fake = Faker(locale)
+            fake = _get_cached_faker(locale)
+            if not fake:
+                return (f"John Doe ({iso_code})", "male")
             
             if gender and gender.lower() in ['male', 'female']:
                 try:
@@ -841,6 +889,30 @@ def generate_full_name(iso_code: str, gender: Optional[str] = None) -> Tuple[str
     
     return (f"John Doe ({iso_code})", "male")
 
+# Cache for Address instances (performance optimization)
+_address_cache: Dict[Any, Any] = {}
+
+def _get_cached_address(locale) -> Optional[Address]:
+    """
+    Get cached Address instance for locale.
+    Safe for concurrent reads; cache population may race (duplicate initialization) but is benign.
+    Uses get → create → setdefault pattern to avoid evaluating expensive constructor on every miss.
+    """
+    if not MIMESIS_AVAILABLE or Address is None:
+        return None
+    # Check cache first (fast path)
+    obj = _address_cache.get(locale)
+    if obj is not None:
+        return obj
+    # Cache miss: create instance, then use setdefault to handle races
+    try:
+        obj = Address(locale)
+        _address_cache.setdefault(locale, obj)
+        # Return what's actually in cache (may be different instance if race occurred)
+        return _address_cache[locale]
+    except Exception:
+        return None
+
 def generate_state_or_region(iso_code: str) -> str:
     """Generate a state or region name using Mimesis (or Faker fallback) based on country locale."""
     # Try Mimesis first (primary)
@@ -848,14 +920,15 @@ def generate_state_or_region(iso_code: str) -> str:
         try:
             locale = _get_mimesis_locale(iso_code)
             if locale is not None:
-                address = Address(locale)
-                try:
-                    return address.state()
-                except Exception:
+                address = _get_cached_address(locale)
+                if address:
                     try:
-                        return address.region()
+                        return address.state()
                     except Exception:
-                        return address.city()
+                        try:
+                            return address.region()
+                        except Exception:
+                            return address.city()
         except Exception:
             pass
     
@@ -863,7 +936,9 @@ def generate_state_or_region(iso_code: str) -> str:
     if FAKER_AVAILABLE:
         try:
             locale = get_faker_locale(iso_code)
-            fake = Faker(locale)
+            fake = _get_cached_faker(locale)
+            if not fake:
+                return f"Region ({iso_code})"
             if hasattr(fake, 'state'):
                 return fake.state()
             elif hasattr(fake, 'administrative_unit'):
@@ -874,11 +949,12 @@ def generate_state_or_region(iso_code: str) -> str:
                 return fake.city()
         except Exception:
             try:
-                fake = Faker("en_US")
-                if hasattr(fake, 'state'):
-                    return fake.state()
-                else:
-                    return fake.city()
+                fake = _get_cached_faker("en_US")
+                if fake:
+                    if hasattr(fake, 'state'):
+                        return fake.state()
+                    else:
+                        return fake.city()
             except Exception:
                 pass
     
@@ -891,14 +967,15 @@ def generate_city_with_state(iso_code: str, state_name: Optional[str] = None) ->
         try:
             locale = _get_mimesis_locale(iso_code)
             if locale is not None:
-                address = Address(locale)
-                city = address.city()
-                
-                if state_name:
-                    return (city, state_name)
-                else:
-                    state = generate_state_or_region(iso_code)
-                    return (city, state)
+                address = _get_cached_address(locale)
+                if address:
+                    city = address.city()
+                    
+                    if state_name:
+                        return (city, state_name)
+                    else:
+                        state = generate_state_or_region(iso_code)
+                        return (city, state)
         except Exception:
             pass
     
@@ -906,25 +983,26 @@ def generate_city_with_state(iso_code: str, state_name: Optional[str] = None) ->
     if FAKER_AVAILABLE:
         try:
             locale = get_faker_locale(iso_code)
-            fake = Faker(locale)
-            
-            if state_name:
-                city = fake.city()
-                return (city, state_name)
-            else:
-                state = generate_state_or_region(iso_code)
-                city = fake.city()
-                return (city, state)
-        except Exception:
-            try:
-                fake = Faker("en_US")
+            fake = _get_cached_faker(locale)
+            if fake:
                 if state_name:
                     city = fake.city()
                     return (city, state_name)
                 else:
-                    state = fake.state() if hasattr(fake, 'state') else "Unknown"
+                    state = generate_state_or_region(iso_code)
                     city = fake.city()
                     return (city, state)
+        except Exception:
+            try:
+                fake = _get_cached_faker("en_US")
+                if fake:
+                    if state_name:
+                        city = fake.city()
+                        return (city, state_name)
+                    else:
+                        state = fake.state() if hasattr(fake, 'state') else "Unknown"
+                        city = fake.city()
+                        return (city, state)
             except Exception:
                 pass
     

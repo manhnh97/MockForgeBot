@@ -60,6 +60,21 @@ class IdentityTracker:
             # If all used, return default fallback
             return "gmail.com"
 
-# Global tracker instance
+# Global tracker instance (for backward compatibility)
+# For async/concurrent requests, consider using contextvars for per-request isolation
 tracker = IdentityTracker()
+
+def get_tracker() -> IdentityTracker:
+    """
+    Get tracker instance for current context (supports per-request isolation).
+    Falls back to global tracker if no context-specific tracker exists.
+    """
+    ctx_tracker = _tracker_context.get()
+    if ctx_tracker is None:
+        return tracker
+    return ctx_tracker
+
+def set_tracker(new_tracker: IdentityTracker):
+    """Set tracker for current context (for per-request isolation)."""
+    _tracker_context.set(new_tracker)
 

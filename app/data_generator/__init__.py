@@ -460,6 +460,95 @@ from .ge_generator import (
     GE_POSTCODE_RANGES,
 )
 
+# Module-level generator map for performance (created once, not on every call)
+_GENERATOR_MAP = {
+    "US": generate_us_profile,
+    "VN": generate_vn_profile,
+    "KR": generate_kr_profile,
+    "ES": generate_es_profile,
+    "TR": generate_tr_profile,
+    "JP": generate_jp_profile,
+    "GB": generate_gb_profile,
+    "SG": generate_sg_profile,
+    "IN": generate_in_profile,
+    "MY": generate_my_profile,
+    "HU": generate_hu_profile,
+    "BD": generate_bd_profile,
+    "AU": generate_au_profile,
+    "FR": generate_fr_profile,
+    "DE": generate_de_profile,
+    "AT": generate_at_profile,
+    "CZ": generate_cz_profile,
+    "CN": generate_cn_profile,
+    "HK": generate_hk_profile,
+    "TW": generate_tw_profile,
+    "GP": generate_gp_profile,
+    "CA": generate_ca_profile,
+    "CY": generate_cy_profile,
+    "CL": generate_cl_profile,
+    "BR": generate_br_profile,
+    "MX": generate_mx_profile,
+    "IT": generate_it_profile,
+    "NL": generate_nl_profile,
+    "PH": generate_ph_profile,
+    "TH": generate_th_profile,
+    "PT": generate_pt_profile,
+    "PL": generate_pl_profile,
+    "SE": generate_se_profile,
+    "NZ": generate_nz_profile,
+    "IE": generate_ie_profile,
+    "SA": generate_sa_profile,
+    "AE": generate_ae_profile,
+    "ID": generate_id_profile,
+    "PK": generate_pk_profile,
+    "AF": generate_af_profile,
+    "IR": generate_ir_profile,
+    "IQ": generate_iq_profile,
+    "IS": generate_is_profile,
+    "NG": generate_ng_profile,
+    "OM": generate_om_profile,
+    "LB": generate_lb_profile,
+    "BM": generate_bm_profile,
+    "MW": generate_mw_profile,
+    "JO": generate_jo_profile,
+    "YE": generate_ye_profile,
+    "MV": generate_mv_profile,
+    "BE": generate_be_profile,
+    "LU": generate_lu_profile,
+    "MT": generate_mt_profile,
+    "ZW": generate_zw_profile,
+    "SN": generate_sn_profile,
+    "ML": generate_ml_profile,
+    "TG": generate_tg_profile,
+    "BZ": generate_bz_profile,
+    "MZ": generate_mz_profile,
+    "NA": generate_na_profile,
+    "BN": generate_bn_profile,
+    "BT": generate_bt_profile,
+    "HR": generate_hr_profile,
+    "UZ": generate_uz_profile,
+    "SI": generate_si_profile,
+    "UG": generate_ug_profile,
+    "KZ": generate_kz_profile,
+    "GT": generate_gt_profile,
+    "SD": generate_sd_profile,
+    "GH": generate_gh_profile,
+    "AD": generate_ad_profile,
+    "AL": generate_al_profile,
+    "MC": generate_mc_profile,
+    "TV": generate_tv_profile,
+    "ZM": generate_zm_profile,
+    "LT": generate_lt_profile,
+    "LV": generate_lv_profile,
+    "MD": generate_md_profile,
+    "SS": generate_ss_profile,
+    "MM": generate_mm_profile,
+    "GR": generate_gr_profile,
+    "UA": generate_ua_profile,
+    "DZ": generate_dz_profile,
+    "GE": generate_ge_profile,
+}
+
 # Main entry point
 def generate_python_fields(iso_code: str) -> Dict[str, Any]:
     """
@@ -493,95 +582,39 @@ def generate_python_fields(iso_code: str) -> Dict[str, Any]:
     if iso_upper not in COUNTRY_LOOKUP:
         raise ValueError(f"Invalid ISO 3166-1 alpha-2 country code: {iso_code}")
     
-    # Route to country-specific generators using dictionary mapping for better performance
-    _GENERATOR_MAP = {
-        "US": generate_us_profile,
-        "VN": generate_vn_profile,
-        "KR": generate_kr_profile,
-        "ES": generate_es_profile,
-        "TR": generate_tr_profile,
-        "JP": generate_jp_profile,
-        "GB": generate_gb_profile,
-        "SG": generate_sg_profile,
-        "IN": generate_in_profile,
-        "MY": generate_my_profile,
-        "HU": generate_hu_profile,
-        "BD": generate_bd_profile,
-        "AU": generate_au_profile,
-        "FR": generate_fr_profile,
-        "DE": generate_de_profile,
-        "AT": generate_at_profile,
-        "CZ": generate_cz_profile,
-        "CN": generate_cn_profile,
-        "HK": generate_hk_profile,
-        "TW": generate_tw_profile,
-        "GP": generate_gp_profile,
-        "CA": generate_ca_profile,
-        "CY": generate_cy_profile,
-        "CL": generate_cl_profile,
-        "BR": generate_br_profile,
-        "MX": generate_mx_profile,
-        "IT": generate_it_profile,
-        "NL": generate_nl_profile,
-        "PH": generate_ph_profile,
-        "TH": generate_th_profile,
-        "PT": generate_pt_profile,
-        "PL": generate_pl_profile,
-        "SE": generate_se_profile,
-        "NZ": generate_nz_profile,
-        "IE": generate_ie_profile,
-        "SA": generate_sa_profile,
-        "AE": generate_ae_profile,
-        "ID": generate_id_profile,
-        "PK": generate_pk_profile,
-        "AF": generate_af_profile,
-        "IR": generate_ir_profile,
-        "IQ": generate_iq_profile,
-        "IS": generate_is_profile,
-        "NG": generate_ng_profile,
-        "OM": generate_om_profile,
-        "LB": generate_lb_profile,
-        "BM": generate_bm_profile,
-        "MW": generate_mw_profile,
-        "JO": generate_jo_profile,
-        "YE": generate_ye_profile,
-        "MV": generate_mv_profile,
-        "BE": generate_be_profile,
-        "LU": generate_lu_profile,
-        "MT": generate_mt_profile,
-        "ZW": generate_zw_profile,
-        "SN": generate_sn_profile,
-        "ML": generate_ml_profile,
-        "TG": generate_tg_profile,
-        "BZ": generate_bz_profile,
-        "MZ": generate_mz_profile,
-        "NA": generate_na_profile,
-        "BN": generate_bn_profile,
-        "BT": generate_bt_profile,
-        "HR": generate_hr_profile,
-        "UZ": generate_uz_profile,
-        "SI": generate_si_profile,
-        "UG": generate_ug_profile,
-        "KZ": generate_kz_profile,
-        "GT": generate_gt_profile,
-        "SD": generate_sd_profile,
-        "GH": generate_gh_profile,
-        "AD": generate_ad_profile,
-        "AL": generate_al_profile,
-        "MC": generate_mc_profile,
-        "TV": generate_tv_profile,
-        "ZM": generate_zm_profile,
-        "LT": generate_lt_profile,
-        "LV": generate_lv_profile,
-        "MD": generate_md_profile,
-        "SS": generate_ss_profile,
-        "MM": generate_mm_profile,
-        "GR": generate_gr_profile,
-        "UA": generate_ua_profile,
-        "DZ": generate_dz_profile,
-        "GE": generate_ge_profile,
-    }
+    # Route to country-specific generators using pre-built dictionary mapping (module-level for performance)
+    generator = _GENERATOR_MAP.get(iso_upper)
+    """
+    Generate Python-based fields for a user profile.
+    Supports all ISO 3166-1 alpha-2 country codes.
+    Routes to country-specific generators for US, VN, KR, ES, TR, JP, GB, SG, IN, MY, HU, BD, AU, FR, DE, CZ, CN, HK, TW, GP, CA, CY, CL, BR, MX, IT, NL, PH, TH, PT, PL, SE, NZ, IE, SA, AE, ID, PK, AF, IR, IQ, IS, NG, OM, LB, BM, MW, JO, YE, MV, BE, LU, MT, ZW, SN, ML, TG, BZ, MZ, NA, BN, BT, HR, UZ, SI, UG, KZ, GT, SD, GH, AD, AL, MC, TV, ZM, LT, LV, MD, SS, MM, GR, UA, DZ, and GE.
+    Uses generic generator for all other countries.
     
+    Args:
+        iso_code: ISO 3166-1 alpha-2 country code (e.g., "US", "VN", "FR", "JP")
+    
+    Returns:
+        Dictionary containing generated profile fields:
+        - country_iso_code: ISO country code
+        - country_name: Full country name
+        - city: City name
+        - state_or_region: State/region/province name
+        - gender: Gender (male/female)
+        - birthday: Birthday in YYYY-MM-DD format
+        - phone: Phone number (validated)
+        - street_address: Street address
+        - postal_code: Postal/ZIP code
+    
+    Raises:
+        AssertionError: If iso_code is not a valid ISO 3166-1 alpha-2 code
+    """
+    iso_upper = iso_code.upper()
+    
+    # Validate country code exists
+    if iso_upper not in COUNTRY_LOOKUP:
+        raise ValueError(f"Invalid ISO 3166-1 alpha-2 country code: {iso_code}")
+    
+    # Route to country-specific generators using pre-built dictionary mapping
     generator = _GENERATOR_MAP.get(iso_upper)
     if generator:
         return generator()

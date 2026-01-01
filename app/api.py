@@ -37,6 +37,9 @@ from logger_config import setup_logger
 
 logger = setup_logger()
 
+# BIN info cache for performance (shared with bot.py pattern)
+_bin_info_cache: Dict[str, Dict[str, str]] = {}
+
 # Constants
 DEFAULT_CARD_QUANTITY = 10
 MIN_CARD_QUANTITY = 1
@@ -309,7 +312,7 @@ async def generate_credit_cards(request: GenCardRequest):
     Supports single BIN, multiple BINs, and full format patterns (BIN|MM|YYYY|CVV).
     """
     try:
-        start_time = time.time()
+        start_time = time.perf_counter()
         
         # Handle multiple BINs
         if request.bins:
@@ -363,7 +366,7 @@ async def generate_credit_cards(request: GenCardRequest):
                     bin=card[:BIN_LENGTH]
                 ))
             
-            elapsed_time = time.time() - start_time
+            elapsed_time = time.perf_counter() - start_time
             
             return GenCardResponse(
                 success=True,
@@ -458,7 +461,7 @@ async def generate_credit_cards(request: GenCardRequest):
                 bin=card[:BIN_LENGTH]
             ))
         
-        elapsed_time = time.time() - start_time
+        elapsed_time = time.perf_counter() - start_time
         
         return GenCardResponse(
             success=True,
@@ -476,7 +479,7 @@ async def generate_credit_cards(request: GenCardRequest):
 
 
 @app.get("/api/v1/bin/{bin_code}", response_model=BinInfoResponse, tags=["BIN"])
-async def get_bin_info(bin_code: str = Path(..., description="6-digit BIN code")):
+async def get_bin_info_endpoint(bin_code: str = Path(..., description="6-digit BIN code")):
     """
     Look up BIN (Bank Identification Number) information.
     """
@@ -490,8 +493,22 @@ async def get_bin_info(bin_code: str = Path(..., description="6-digit BIN code")
                 detail=f"BIN must be exactly 6 digits. Received: {bin_input}"
             )
         
-        # Get BIN info
-        bin_info = get_bin_info(bin_input)
+        # Get BIN info (with caching for performance)
+        # Normalize BIN input: extract digits and use 6-digit prefix to prevent cache fragmentation
+        bin_digits = ''.join(c for c in bin_input if c.isdigit())
+        if len(bin_digits) < BIN_LENGTH:
+            # Input has <6 digits: don't cache (invalid BIN), but still attempt lookup
+            bin_prefix = bin_digits.ljust(BIN_LENGTH, '0')
+            bin_info = get_bin_info(bin_prefix)
+        else:
+            # Normal case: use 6-digit prefix for caching
+            bin_prefix = bin_digits[:BIN_LENGTH]
+            if bin_prefix in _bin_info_cache:
+                bin_info = _bin_info_cache[bin_prefix]
+            else:
+                bin_info = get_bin_info(bin_prefix)
+                _bin_info_cache[bin_prefix] = bin_info
+        
         flag_emoji = get_country_flag_emoji(bin_info['country_code'])
         
         logger.info(f"BIN lookup: {bin_input}")

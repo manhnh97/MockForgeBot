@@ -392,7 +392,7 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
     try:
         await client.send_chat_action(message.chat.id, ChatAction.TYPING)
         
-        start_time = time.time()
+        start_time = time.perf_counter()
         
         # Limit quantity between 1 and MAX_CARD_QUANTITY
         count = max(MIN_CARD_QUANTITY, min(MAX_CARD_QUANTITY, quantity))
@@ -451,7 +451,7 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
         # If quantity >= threshold, export only BINs to text file (one file per BIN)
         if count >= EXPORT_THRESHOLD:
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            elapsed_time = time.time() - start_time
+            elapsed_time = time.perf_counter() - start_time
             files_created = []
             
             # Create a separate file for each BIN
@@ -490,7 +490,7 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
             cvv = generate_cvv()
             output_lines.append(f"<code>{card}|{expiry_month}|{expiry_year}|{cvv}</code>")
         
-        elapsed_time = time.time() - start_time
+        elapsed_time = time.perf_counter() - start_time
         output_lines.append(f"\n<b>Total Cards:</b> {len(all_cards)} • <b>BINs:</b> {len(valid_bins)} • <b>Time:</b> {elapsed_time:.2f}s")
         output_lines.append("")
         
@@ -520,7 +520,7 @@ async def handle_credit_card_generation(client: Client, message: Message, bin_pa
     try:
         await client.send_chat_action(message.chat.id, ChatAction.TYPING)
         
-        start_time = time.time()
+        start_time = time.perf_counter()
         
         # Extract BIN prefix (first 6 digits)
         bin_prefix = bin_pattern.replace('x', '').replace('X', '')[:BIN_LENGTH]
@@ -540,7 +540,7 @@ async def handle_credit_card_generation(client: Client, message: Message, bin_pa
             cvv = generate_cvv()
             output_lines.append(f"<code>{card}|{expiry_month}|{expiry_year}|{cvv}</code>")
         
-        elapsed_time = time.time() - start_time
+        elapsed_time = time.perf_counter() - start_time
         output_lines.append(f"\n<b>Amount:</b> {count} • <b>Time:</b> {elapsed_time:.2f}s")
         output_lines.append("")
         output_lines.append(f"<b>BIN:</b> <code>{bin_prefix}</code>")
@@ -586,16 +586,27 @@ async def get_bin_info_with_ai(
     Returns:
         Dictionary with BIN information (type, network, level, bank, country, country_code)
     """
+    # Normalize BIN input: extract digits and use 6-digit prefix to prevent cache fragmentation
+    bin_digits = ''.join(c for c in bin_prefix if c.isdigit())
+    if len(bin_digits) < BIN_LENGTH:
+        # Input has <6 digits: don't cache (invalid BIN), but still attempt lookup
+        bin_prefix_normalized = bin_digits.ljust(BIN_LENGTH, '0')
+        from data_generator import get_bin_info
+        return get_bin_info(bin_prefix_normalized)
+    
+    # Normal case: use 6-digit prefix for caching
+    bin_prefix_normalized = bin_digits[:BIN_LENGTH]
+    
     # Check cache first
-    if bin_prefix in _bin_info_cache:
-        return _bin_info_cache[bin_prefix]
+    if bin_prefix_normalized in _bin_info_cache:
+        return _bin_info_cache[bin_prefix_normalized]
     
     # Use static database only (AI fallback removed)
     from data_generator import get_bin_info
-    bin_info = get_bin_info(bin_prefix)
+    bin_info = get_bin_info(bin_prefix_normalized)
     
     # Cache the result
-    _bin_info_cache[bin_prefix] = bin_info
+    _bin_info_cache[bin_prefix_normalized] = bin_info
     return bin_info
 
 async def handle_credit_card_generation_advanced(client: Client, message: Message, pattern: str, quantity: int = DEFAULT_CARD_QUANTITY) -> None:
@@ -603,7 +614,7 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
     try:
         await client.send_chat_action(message.chat.id, ChatAction.TYPING)
         
-        start_time = time.time()
+        start_time = time.perf_counter()
         
         # Parse format: BIN|MM|YYYY|CVV
         parts = pattern.split('|')
@@ -641,7 +652,7 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
                 f.write('\n'.join(bins))
             
             try:
-                elapsed_time = time.time() - start_time
+                elapsed_time = time.perf_counter() - start_time
                 await message.reply_document(
                     document=filename,
                     caption=f"🎲 <b>Generated {count} BINs</b>\n\n<b>Time:</b> {elapsed_time:.2f}s\n<b>BIN Prefix:</b> <code>{bin_prefix}</code>",
@@ -689,7 +700,7 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
             
             output_lines.append(f"<code>{card}|{expiry_month}|{expiry_year}|{cvv}</code>")
         
-        elapsed_time = time.time() - start_time
+        elapsed_time = time.perf_counter() - start_time
         output_lines.append(f"\n<b>Amount:</b> {count} • <b>Time:</b> {elapsed_time:.2f}s")
         output_lines.append("")
         
