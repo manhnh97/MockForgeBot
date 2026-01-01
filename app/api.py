@@ -24,7 +24,7 @@ from data_generator import (
     generate_credit_card_number,
     generate_expiry_date,
     generate_cvv,
-    get_bin_info
+    get_bin_info_cached
 )
 from identity_tracker import tracker
 from iban_service import IBANGenerationError, generate_iban
@@ -37,8 +37,7 @@ from logger_config import setup_logger
 
 logger = setup_logger()
 
-# BIN info cache for performance (shared with bot.py pattern)
-_bin_info_cache: Dict[str, Dict[str, str]] = {}
+# BIN caching is now handled by get_bin_info_cached() in data_generator.base
 
 # Constants
 DEFAULT_CARD_QUANTITY = 10
@@ -225,8 +224,6 @@ async def generate_fake_profile_get(
         raw_code = country_code.upper().strip()
         iso_code = normalize_country_code(raw_code)
         
-        logger.debug(f"Received GET /fake request for country: {raw_code} (normalized: {iso_code})")
-        
         if not is_valid_iso_code(iso_code):
             raise HTTPException(
                 status_code=400,
@@ -238,12 +235,9 @@ async def generate_fake_profile_get(
         
         # Generate profile
         result = generate_python_fields(iso_code)
-        logger.debug(f"Profile fields generated: {list(result.keys())}")
         
         # Generate email from name
         result["email"] = generate_email_from_name(result["full_name"])
-        
-        logger.info(f"Successfully generated profile for {iso_code}: {result.get('full_name', 'N/A')}")
         
         return FakeProfileResponse(
             success=True,
@@ -270,8 +264,6 @@ async def generate_fake_profile_post(request: FakeProfileRequest):
         raw_code = request.country_code.upper()
         iso_code = normalize_country_code(raw_code)
         
-        logger.debug(f"Received POST /fake request for country: {raw_code} (normalized: {iso_code})")
-        
         if not is_valid_iso_code(iso_code):
             raise HTTPException(
                 status_code=400,
@@ -283,12 +275,9 @@ async def generate_fake_profile_post(request: FakeProfileRequest):
         
         # Generate profile
         result = generate_python_fields(iso_code)
-        logger.debug(f"Profile fields generated: {list(result.keys())}")
         
         # Generate email from name
         result["email"] = generate_email_from_name(result["full_name"])
-        
-        logger.info(f"Successfully generated profile for {iso_code}: {result.get('full_name', 'N/A')}")
         
         return FakeProfileResponse(
             success=True,
@@ -493,25 +482,11 @@ async def get_bin_info_endpoint(bin_code: str = Path(..., description="6-digit B
                 detail=f"BIN must be exactly 6 digits. Received: {bin_input}"
             )
         
-        # Get BIN info (with caching for performance)
-        # Normalize BIN input: extract digits and use 6-digit prefix to prevent cache fragmentation
-        bin_digits = ''.join(c for c in bin_input if c.isdigit())
-        if len(bin_digits) < BIN_LENGTH:
-            # Input has <6 digits: don't cache (invalid BIN), but still attempt lookup
-            bin_prefix = bin_digits.ljust(BIN_LENGTH, '0')
-            bin_info = get_bin_info(bin_prefix)
-        else:
-            # Normal case: use 6-digit prefix for caching
-            bin_prefix = bin_digits[:BIN_LENGTH]
-            if bin_prefix in _bin_info_cache:
-                bin_info = _bin_info_cache[bin_prefix]
-            else:
-                bin_info = get_bin_info(bin_prefix)
-                _bin_info_cache[bin_prefix] = bin_info
+        # Get BIN info (with caching and normalization handled by shared function)
+        bin_info = get_bin_info_cached(bin_input)
         
         flag_emoji = get_country_flag_emoji(bin_info['country_code'])
         
-        logger.info(f"BIN lookup: {bin_input}")
         
         return BinInfoResponse(
             success=True,
@@ -565,7 +540,6 @@ async def generate_ibans(request: IbanRequest):
                 logger.error(f"Failed to generate IBAN for {iso}: {exc}")
                 errors.append(f"{iso}: error - {str(exc)}")
         
-        logger.info(f"Generated {len(ibans)} IBANs for {country_codes} x{request.count}")
         
         return IbanResponse(
             success=True,
@@ -646,7 +620,6 @@ async def lookup_country(search_term: str = Path(..., description="Country name 
                     flag_emoji=flag_emoji
                 ))
             
-            logger.info(f"Country search: '{search_term}' -> {len(results)} matches")
             
             return CountryResponse(
                 success=True,

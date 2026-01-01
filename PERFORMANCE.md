@@ -43,7 +43,9 @@ This document describes performance optimizations implemented for handling 100+ 
 
 **Note**: 
 - BIN cache keys are normalized to 6-digit prefixes to prevent cache fragmentation
-- Inputs with <6 digits are not cached (invalid BINs), but lookup still attempted
+- Inputs with <6 digits are not cached (returns lookup result directly, supports partial matching)
+- Zero-padding is avoided to prevent accidental wrong lookups
+- Always returns copies to prevent caller mutation of cached data
 - If 8-digit BIN support is added, normalization should be extended accordingly
 
 ### 4. pgeocode Instance Caching

@@ -30,7 +30,7 @@ from data_generator import (
     generate_credit_card_number,
     generate_expiry_date,
     generate_cvv,
-    get_bin_info
+    get_bin_info_cached
 )
 from identity_tracker import tracker
 from iban_service import IBANGenerationError, generate_iban
@@ -177,7 +177,6 @@ async def get_bot_username(client: Client) -> str:
         _username_lock = True
         me = await client.get_me()
         bot_username = f"@{me.username}" if me.username else config.DEFAULT_BOT_USERNAME
-        logger.debug(f"Bot username cached: {bot_username}")
         return bot_username
     except Exception as e:
         logger.warning(f"Failed to get bot username: {e}. Using default.")
@@ -324,7 +323,6 @@ async def handle_fake_command(client: Client, message: Message) -> None:
     
     raw_code = parts[1].upper()
     iso_code = normalize_country_code(raw_code)
-    logger.debug(f"Received /fake command for country: {raw_code} (normalized: {iso_code}) from user: {message.from_user.id if message.from_user else 'unknown'}")
     
     if not is_valid_iso_code(iso_code):
         help_text = f"""<b>❌ Invalid country code!</b>
@@ -353,12 +351,9 @@ async def handle_fake_command(client: Client, message: Message) -> None:
         try:
             # Generate all fields using Faker and Python-based generators
             result = generate_python_fields(iso_code)
-            logger.debug(f"Profile fields generated: {list(result.keys())}")
             
             # Generate email from name
             result["email"] = generate_email_from_name(result["full_name"])
-            
-            logger.info(f"Successfully generated profile for {iso_code}: {result.get('full_name', 'N/A')} in {result.get('city', 'N/A')}, {result.get('state_or_region', 'N/A')}")
             
             requester_name = get_requester_name(message)
             
@@ -472,7 +467,6 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
                         caption=f"🎲 <b>Generated {bin_count} BINs</b>\n\n<b>BIN:</b> <code>{bin_prefix}</code>\n<b>Time:</b> {elapsed_time:.2f}s",
                         parse_mode=ParseMode.HTML
                     )
-                logger.info(f"Exported {len(all_bins)} BINs in {len(files_created)} files from {len(valid_bins)} BIN prefixes")
             finally:
                 # Clean up all temporary files
                 for filename, _, _ in files_created:
@@ -504,7 +498,6 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
         # Send copy to admin if user is not admin
         await send_to_admin(client, message, output, f"/gen {','.join(bin_list)}")
         
-        logger.info(f"Generated {len(all_cards)} credit cards from {len(valid_bins)} BINs")
         
     except Exception as e:
         error_trace = traceback.format_exc()
@@ -555,7 +548,6 @@ async def handle_credit_card_generation(client: Client, message: Message, bin_pa
         # Send copy to admin if user is not admin
         await send_to_admin(client, message, output, f"/gen {bin_pattern}")
         
-        logger.debug(f"Generated {count} credit cards with BIN pattern: {bin_pattern}")
         
     except Exception as e:
         error_trace = traceback.format_exc()
@@ -567,47 +559,24 @@ async def handle_credit_card_generation(client: Client, message: Message, bin_pa
             parse_mode=ParseMode.HTML
         )
 
-# BIN info cache to avoid repeated AI calls
-_bin_info_cache: Dict[str, Dict[str, str]] = {}
-
 async def get_bin_info_with_ai(
     client: Client, 
     bin_prefix: str, 
     chat_id: int | None = None
 ) -> Dict[str, str]:
     """
-    Get BIN info from static database (AI fallback removed).
+    Get BIN info using shared cached lookup function.
     
     Args:
         client: Pyrogram Client instance (kept for compatibility)
-        bin_prefix: 6-digit BIN prefix
+        bin_prefix: BIN prefix (may contain non-digits, will be normalized)
         chat_id: Optional chat ID for typing indicator (kept for compatibility)
     
     Returns:
         Dictionary with BIN information (type, network, level, bank, country, country_code)
     """
-    # Normalize BIN input: extract digits and use 6-digit prefix to prevent cache fragmentation
-    bin_digits = ''.join(c for c in bin_prefix if c.isdigit())
-    if len(bin_digits) < BIN_LENGTH:
-        # Input has <6 digits: don't cache (invalid BIN), but still attempt lookup
-        bin_prefix_normalized = bin_digits.ljust(BIN_LENGTH, '0')
-        from data_generator import get_bin_info
-        return get_bin_info(bin_prefix_normalized)
-    
-    # Normal case: use 6-digit prefix for caching
-    bin_prefix_normalized = bin_digits[:BIN_LENGTH]
-    
-    # Check cache first
-    if bin_prefix_normalized in _bin_info_cache:
-        return _bin_info_cache[bin_prefix_normalized]
-    
-    # Use static database only (AI fallback removed)
-    from data_generator import get_bin_info
-    bin_info = get_bin_info(bin_prefix_normalized)
-    
-    # Cache the result
-    _bin_info_cache[bin_prefix_normalized] = bin_info
-    return bin_info
+    # BIN caching and normalization is now handled by get_bin_info_cached()
+    return get_bin_info_cached(bin_prefix)
 
 async def handle_credit_card_generation_advanced(client: Client, message: Message, pattern: str, quantity: int = DEFAULT_CARD_QUANTITY) -> None:
     """Handle credit card generation with format: BIN|MM|YYYY|CVV"""
@@ -658,7 +627,6 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
                     caption=f"🎲 <b>Generated {count} BINs</b>\n\n<b>Time:</b> {elapsed_time:.2f}s\n<b>BIN Prefix:</b> <code>{bin_prefix}</code>",
                     parse_mode=ParseMode.HTML
                 )
-                logger.info(f"Exported {count} BINs to file for pattern: {pattern}")
             finally:
                 # Clean up temporary file
                 try:
@@ -714,7 +682,6 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
         # Send copy to admin if user is not admin
         await send_to_admin(client, message, output, f"/gen {pattern}")
         
-        logger.info(f"Generated {count} credit cards with pattern: {pattern}")
         
     except Exception as e:
         error_trace = traceback.format_exc()
@@ -773,7 +740,6 @@ async def handle_bin_command(client: Client, message: Message) -> None:
     # Send copy to admin if user is not admin
     await send_to_admin(client, message, output, f"/bin {bin_input}")
     
-    logger.info(f"BIN lookup: {bin_input}")
 
 # IBAN command has been removed
 
@@ -807,7 +773,6 @@ async def handle_me_command(client: Client, message: Message) -> None:
     # Send copy to admin if user is not admin
     await send_to_admin(client, message, output, "/me")
     
-    logger.info(f"Profile info requested by user: {user.id}")
 
 @app.on_message(filters.command("country"))
 async def handle_country_command(client: Client, message: Message) -> None:
@@ -860,7 +825,6 @@ async def handle_country_command(client: Client, message: Message) -> None:
                 )
                 await message.reply(output, parse_mode=ParseMode.HTML)
                 await send_to_admin(client, message, output, f"/country {search_term_upper}")
-                logger.info(f"Country lookup by ISO: {search_term_upper} -> {country.name}")
                 return
         except Exception as e:
             logger.debug(f"Error looking up ISO code {search_term_upper}: {e}")
@@ -925,7 +889,6 @@ async def handle_country_command(client: Client, message: Message) -> None:
         output = "\n".join(output_lines)
         await message.reply(output, parse_mode=ParseMode.HTML)
         await send_to_admin(client, message, output, f"/country {search_term}")
-        logger.info(f"Country search: '{search_term}' -> {len(matches)} matches")
         
     except Exception as e:
         error_trace = traceback.format_exc()
@@ -999,7 +962,6 @@ async def handle_iban_command(client: Client, message: Message) -> None:
     output = "\n".join(lines)
     await message.reply(output, parse_mode=ParseMode.HTML)
     await send_to_admin(client, message, output, f"/iban {countries_raw}")
-    logger.info(f"Generated IBANs for {country_codes} x{count}")
 
 @app.on_message(filters.command("menu"))
 async def handle_menu_command(client: Client, message: Message) -> None:
@@ -1021,7 +983,6 @@ async def handle_menu_command(client: Client, message: Message) -> None:
 <i>Qty: 1–{MAX_CARD_QUANTITY} • Export ≥{EXPORT_THRESHOLD}</i>"""
     
     await message.reply(menu_text, parse_mode=ParseMode.HTML)
-    logger.info("Menu requested")
 
 if __name__ == "__main__":
     app.run()

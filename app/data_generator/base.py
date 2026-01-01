@@ -509,8 +509,34 @@ def generate_cvv() -> str:
     """Generate random CVV (3 digits)"""
     return f"{random.randint(100, 999)}"
 
+# Canonical default for unknown BINs (always return copies)
+DEFAULT_UNKNOWN = {
+    "type": "CREDIT",
+    "network": "UNKNOWN",
+    "level": "STANDARD",
+    "bank": "Unknown Bank",
+    "country": "Unknown",
+    "country_code": "XX",
+}
+
 def get_bin_info(bin_prefix: str) -> Dict[str, str]:
-    """Get BIN (Bank Identification Number) information"""
+    """
+    Get BIN (Bank Identification Number) information.
+    
+    Supports partial matching:
+    - For partial input (<6 digits): matches keys that start with the input (e.g., "4111" matches "411111")
+    - For full input (>=6 digits): matches keys that are prefixes of the input (e.g., "411111" matches "4111")
+    - Longest matching key wins (most specific match)
+    - On ties (same length), first match in iteration order wins
+    
+    Always returns a copy to prevent mutation of internal database.
+    """
+    # Normalize input to digits only
+    digits = ''.join(c for c in (bin_prefix or "") if c.isdigit())
+    
+    if not digits:
+        return DEFAULT_UNKNOWN.copy()
+    
     bin_database = {
         "625814": {
             "type": "CREDIT",
@@ -528,18 +554,66 @@ def get_bin_info(bin_prefix: str) -> Dict[str, str]:
         "520000": {"type": "CREDIT", "network": "MASTERCARD", "level": "STANDARD", "bank": "Sample Bank", "country": "United States", "country_code": "US"},
     }
     
+    # Find longest matching prefix
+    # Matching logic: bin_key.startswith(digits) OR digits.startswith(bin_key)
+    # This covers both partial input (user types "4111", matches "411111") 
+    # and full input (user types "411111", matches "4111")
+    best_key = ""
+    best_info = None
     for bin_key, info in bin_database.items():
-        if bin_prefix.startswith(bin_key):
-            return info
+        # Match if key starts with input (partial input case) OR input starts with key (full input case)
+        if bin_key.startswith(digits) or digits.startswith(bin_key):
+            # Longest match wins; on ties, first in iteration order wins
+            if len(bin_key) > len(best_key):
+                best_key = bin_key
+                best_info = info
     
-    return {
-        "type": "CREDIT",
-        "network": "UNKNOWN",
-        "level": "STANDARD",
-        "bank": "Unknown Bank",
-        "country": "Unknown",
-        "country_code": "XX"
-    }
+    # Return a copy to prevent mutation
+    if best_info:
+        return dict(best_info)
+    return DEFAULT_UNKNOWN.copy()
+
+# BIN info cache for performance (shared across API and bot)
+_bin_info_cache: Dict[str, Dict[str, str]] = {}
+BIN_LENGTH = 6
+
+def get_bin_info_cached(bin_input: str) -> Dict[str, str]:
+    """
+    Get BIN info with caching and normalization.
+    
+    - Normalizes input to digits and uses 6-digit BIN prefix as cache key.
+    - Inputs with <6 digits are not cached (returns lookup result directly).
+    - Always returns a copy to prevent caller mutation of cached data.
+    - Never raises.
+    
+    Args:
+        bin_input: BIN input (may contain non-digits, will be normalized)
+    
+    Returns:
+        Dictionary with BIN information (type, network, level, bank, country, country_code)
+    """
+    # Normalize input: extract digits only
+    digits = ''.join(c for c in (bin_input or "") if c.isdigit())
+    
+    if len(digits) < BIN_LENGTH:
+        # Input has <6 digits: don't cache, but attempt lookup (supports partial matching)
+        # Return copy to prevent mutation
+        return dict(get_bin_info(digits))
+    
+    # Normal case: use 6-digit prefix for caching
+    bin_prefix = digits[:BIN_LENGTH]
+    
+    # Check cache using .get() to avoid double lookup
+    cached = _bin_info_cache.get(bin_prefix)
+    if cached is not None:
+        # Return copy to prevent cache mutation
+        return dict(cached)
+    
+    # Cache miss: lookup and cache (store copy to avoid sharing references)
+    info = dict(get_bin_info(bin_prefix))
+    _bin_info_cache[bin_prefix] = info
+    # Return copy to prevent caller mutation
+    return dict(info)
 
 # =========================
 # Mimesis-based Generation (Primary)
