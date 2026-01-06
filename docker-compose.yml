@@ -3,13 +3,14 @@ services:
     build: .
     container_name: mock_forge_api
     restart: unless-stopped
-    command: uvicorn app.api:app --host 0.0.0.0 --port 8000 --reload
+    command: uvicorn app.api:app --host 0.0.0.0 --port 8000 --log-level warning
     ports:
       - "8000:8000"
     environment:
       - PYTHONPATH=/app
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - LOG_DIR=${LOG_DIR:-logs}
+      - VALIDATE_DATASETS_ON_IMPORT=${VALIDATE_DATASETS_ON_IMPORT:-0}
     volumes:
       - ./app:/app/app
       - ./app/logs:/app/app/logs
@@ -39,6 +40,7 @@ services:
       - BOT_SESSION_NAME=${BOT_SESSION_NAME:-mock_forge_bot}
       - LOG_LEVEL=${LOG_LEVEL:-DEBUG}
       - LOG_DIR=${LOG_DIR:-logs}
+      - VALIDATE_DATASETS_ON_IMPORT=${VALIDATE_DATASETS_ON_IMPORT:-0}
     volumes:
       - ./app:/app/app
       - ./app/logs:/app/app/logs

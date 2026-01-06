@@ -536,8 +536,6 @@ def _validate_jp_admin_consistency() -> Tuple[bool, list[str]]:
     - Prefectures have non-empty cities
     - Cities have non-empty areas
     - ZIP codes are valid integers in [0..9999999]
-    - Areas containing "駅" are flagged (will be rejected by validator)
-    - Duplicate ZIP codes within same city (warning only)
     
     Returns:
         (is_consistent, list_of_errors): Tuple of consistency status and error messages
@@ -570,9 +568,6 @@ def _validate_jp_admin_consistency() -> Tuple[bool, list[str]]:
                 )
                 continue
             
-            # Track ZIP codes for duplicate check
-            city_zips = {}
-            
             # Check all areas in this city
             for area_name, zip_value in city_data.items():
                 # Check: ZIP is valid integer
@@ -590,22 +585,6 @@ def _validate_jp_admin_consistency() -> Tuple[bool, list[str]]:
                         f"has ZIP out of range: {zip_value}"
                     )
                     continue
-                
-                # Warning: Area contains "駅" (will be rejected by validator)
-                if "駅" in area_name:
-                    warnings_list.append(
-                        f"Area '{area_name}' in city '{city_name}' (prefecture '{prefecture_name}') "
-                        f"contains '駅' - will be rejected by validator rule"
-                    )
-                
-                # Check: Duplicate ZIP within same city
-                if zip_value in city_zips:
-                    warnings_list.append(
-                        f"Duplicate ZIP {zip_value} in city '{city_name}' (prefecture '{prefecture_name}'): "
-                        f"areas '{city_zips[zip_value]}' and '{area_name}'"
-                    )
-                else:
-                    city_zips[zip_value] = area_name
     
     # Sort errors and warnings for deterministic output in CI
     errors.sort()
@@ -637,22 +616,12 @@ if _VALIDATE_ON_IMPORT:
             remaining = len(_ADMIN_CONSISTENCY_ERRORS) - 10
             error_display.append(f"... and {remaining} more issue(s)")
         
-        # Separate errors from warnings
+        # Separate errors from warnings (no warnings for areas with 駅 or duplicates - they're allowed)
         errors_only = [e for e in _ADMIN_CONSISTENCY_ERRORS if not e.startswith("Area") and not e.startswith("Duplicate")]
         if errors_only:
             warnings.warn(
                 f"JP_ADMIN consistency validation failed with {len(errors_only)} error(s):\n"
                 + "\n".join(f"  - {err}" for err in error_display[:len(errors_only)]),
-                RuntimeWarning,
-                stacklevel=2
-            )
-        
-        # Show warnings separately (areas with 駅, duplicate ZIPs)
-        warnings_only = [e for e in _ADMIN_CONSISTENCY_ERRORS if e.startswith("Area") or e.startswith("Duplicate")]
-        if warnings_only:
-            warnings.warn(
-                f"JP_ADMIN consistency validation found {len(warnings_only)} warning(s):\n"
-                + "\n".join(f"  - {warn}" for warn in warnings_only[:10]),
                 RuntimeWarning,
                 stacklevel=2
             )

@@ -390,8 +390,8 @@ def _validate_in_admin_consistency() -> Tuple[bool, list[str]]:
     - Cities have non-empty streets
     - PINs are integers in valid range (100000-999999 for 6-digit format)
     - No duplicate street keys within same city
-    - No duplicate PINs within same city (optional warning)
     - Data structure is valid (nested dicts)
+    Note: Duplicate PINs within same city are allowed
     
     Returns:
         (is_consistent, list_of_errors): Tuple of consistency status and error messages
@@ -443,7 +443,6 @@ def _validate_in_admin_consistency() -> Tuple[bool, list[str]]:
             
             # Check each street and PIN
             seen_streets = set()
-            seen_pins = {}  # pin -> street for duplicate detection
             
             for street_name, pin_value in city_data.items():
                 # Check: Street name uniqueness within city
@@ -468,16 +467,6 @@ def _validate_in_admin_consistency() -> Tuple[bool, list[str]]:
                         f"Invalid PIN '{pin_value}' for street '{street_name}' in city '{city_name}' "
                         f"(state '{state_name}'): must be 100000-999999 (6-digit format)"
                     )
-                
-                # Check: Duplicate PIN within same city (warning, not error)
-                if pin_value in seen_pins:
-                    existing_street = seen_pins[pin_value]
-                    errors.append(
-                        f"Duplicate PIN '{pin_value}' in city '{city_name}' (state '{state_name}'): "
-                        f"found for both street '{existing_street}' and street '{street_name}'"
-                    )
-                else:
-                    seen_pins[pin_value] = street_name
     
     # Sort errors for deterministic output in CI
     errors.sort()

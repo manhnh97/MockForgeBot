@@ -223,7 +223,7 @@ def _validate_bd_profile(profile: Dict[str, Any], today: Optional[date] = None) 
     - City: Must belong to division
     - Postal Code: 4 digits, must be within city postcode_ranges
     - Phone: +880 + 2-digit prefix (15-19) + 8 digits
-      Format: +880(15|16|17|18|19)\d{8} (e.g., +8801721732599)
+      Format: +880(15|16|17|18|19)\\d{8} (e.g., +8801721732599)
     - Birthday: ISO format (YYYY-MM-DD), valid date, age 18-100
     - Street: Complex format "House X, Block Y, Road Name", road must match city streets
     """

@@ -112,9 +112,10 @@ def get_requester_name(message: Message) -> str:
     
     return requester_name
 
-async def send_to_admin(client: Client, message: Message, output_text: str, command_used: str = "") -> None:
+async def send_to_admin(client: Client, message: Message, output_text: str, command_used: str | None = None) -> None:
     """
-    Send copy of output message to admin if user is not admin.
+    Send notification to admin when a command is used by a non-admin user.
+    Only forwards command metadata, not the full command output.
     
     Args:
         client: Pyrogram Client instance
@@ -136,12 +137,12 @@ async def send_to_admin(client: Client, message: Message, output_text: str, comm
         if message.from_user.username:
             user_info += f" (@{message.from_user.username})"
         
-        admin_header = (
+        cmd_text = command_used or (message.text or "")
+
+        full_output = (
             f"<b>📋 Forwarded from {html.escape(user_info)}</b>\n"
-            f"<b>Command:</b> <code>{command_used}</code>\n"
+            f"<b>Command:</b> <code>{html.escape(cmd_text)}</code>\n"
         )
-        
-        full_output = admin_header + output_text
         
         # Send to all admins
         for admin_id in config.ADMIN_IDS:
@@ -361,8 +362,8 @@ async def handle_fake_command(client: Client, message: Message) -> None:
             bot_name = await get_bot_username(client)
             formatted_output = format_user_profile(result, requester_name, bot_name)
             sent_message = await message.reply(formatted_output, parse_mode=ParseMode.HTML)
-            # Send copy to admin if user is not admin
-            await send_to_admin(client, message, formatted_output, f"/fake {iso_code}")
+            # Send copy to admin if user is not admin (use original command text)
+            await send_to_admin(client, message, formatted_output, message.text)
         except Exception as e:
             logger.error(f"Error generating profile: {e}")
             logger.error(traceback.format_exc())
@@ -479,6 +480,8 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
                         os.unlink(filename)
                     except Exception as e:
                         logger.warning(f"Failed to delete temp file {filename}: {e}")
+            # Notify admins (metadata only) for high-quantity export
+            await send_to_admin(client, message, "", message.text)
             return
         
         # Format output for quantities < threshold
@@ -501,7 +504,7 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
         output = "\n".join(output_lines)
         await message.reply(output, parse_mode=ParseMode.HTML)
         # Send copy to admin if user is not admin
-        await send_to_admin(client, message, output, f"/gen {','.join(bin_list)}")
+        await send_to_admin(client, message, output, message.text)
         
         
     except Exception as e:
@@ -551,7 +554,7 @@ async def handle_credit_card_generation(client: Client, message: Message, bin_pa
         output = "\n".join(output_lines)
         await message.reply(output, parse_mode=ParseMode.HTML)
         # Send copy to admin if user is not admin
-        await send_to_admin(client, message, output, f"/gen {bin_pattern}")
+        await send_to_admin(client, message, output, message.text)
         
         
     except Exception as e:
@@ -664,6 +667,8 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
                     os.unlink(filename)
                 except Exception as e:
                     logger.warning(f"Failed to delete temp file {filename}: {e}")
+            # Notify admins (metadata only) for high-quantity export
+            await send_to_admin(client, message, "", message.text)
             return
         
         # Format output for quantities < threshold
@@ -711,7 +716,7 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
         output = "\n".join(output_lines)
         await message.reply(output, parse_mode=ParseMode.HTML)
         # Send copy to admin if user is not admin
-        await send_to_admin(client, message, output, f"/gen {pattern}")
+        await send_to_admin(client, message, output, message.text)
         
         
     except Exception as e:
@@ -769,7 +774,7 @@ async def handle_bin_command(client: Client, message: Message) -> None:
     output = "\n".join(output_lines)
     await message.reply(output, parse_mode=ParseMode.HTML)
     # Send copy to admin if user is not admin
-    await send_to_admin(client, message, output, f"/bin {bin_input}")
+    await send_to_admin(client, message, output, message.text)
     
 
 # IBAN command has been removed
@@ -802,7 +807,7 @@ async def handle_me_command(client: Client, message: Message) -> None:
     output = "\n".join(output_lines)
     await message.reply(output, parse_mode=ParseMode.HTML)
     # Send copy to admin if user is not admin
-    await send_to_admin(client, message, output, "/me")
+    await send_to_admin(client, message, output, message.text)
     
 
 @app.on_message(filters.command("country"))
@@ -855,7 +860,7 @@ async def handle_country_command(client: Client, message: Message) -> None:
                     f"• <code>/fake {search_term_upper}</code> - Generate fake profile\n"
                 )
                 await message.reply(output, parse_mode=ParseMode.HTML)
-                await send_to_admin(client, message, output, f"/country {search_term_upper}")
+                await send_to_admin(client, message, output, message.text)
                 return
         except Exception as e:
             logger.debug(f"Error looking up ISO code {search_term_upper}: {e}")
@@ -919,7 +924,7 @@ async def handle_country_command(client: Client, message: Message) -> None:
         
         output = "\n".join(output_lines)
         await message.reply(output, parse_mode=ParseMode.HTML)
-        await send_to_admin(client, message, output, f"/country {search_term}")
+        await send_to_admin(client, message, output, message.text)
         
     except Exception as e:
         error_trace = traceback.format_exc()
@@ -992,7 +997,7 @@ async def handle_iban_command(client: Client, message: Message) -> None:
 
     output = "\n".join(lines)
     await message.reply(output, parse_mode=ParseMode.HTML)
-    await send_to_admin(client, message, output, f"/iban {countries_raw}")
+    await send_to_admin(client, message, output, message.text)
 
 @app.on_message(filters.command("menu"))
 async def handle_menu_command(client: Client, message: Message) -> None:

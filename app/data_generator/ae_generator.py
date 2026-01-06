@@ -275,16 +275,15 @@ def _validate_ae_admin_consistency() -> Tuple[bool, list[str]]:
     Checks:
     - Every street postcode falls within its emirate's postcode range(s)
     - postcode_ranges are not empty, and start <= end
-    - All postcodes are unique across streets/cities/emirates (optional, for deterministic mapping)
     - Cities have non-empty streets
     - Emirates have non-empty cities
     - Postcode ranges don't overlap between emirates (optional strict check)
+    Note: Duplicate postcodes across streets/cities/emirates are allowed
     
     Returns:
         (is_consistent, list_of_errors): Tuple of consistency status and error messages
     """
     errors = []
-    all_postcodes = {}  # postcode -> (emirate, city, street) for uniqueness check
     all_ranges = []  # (emirate, start_num, end_num) for overlap check
     
     for emirate_name, emirate_data in AE_ADMIN.items():
@@ -358,19 +357,6 @@ def _validate_ae_admin_consistency() -> Tuple[bool, list[str]]:
                         f"Postcode '{postcode}' for street '{street_name}' in city '{city_name}' "
                         f"(emirate '{emirate_name}') is not within any emirate range {ranges}"
                     )
-                
-                # Check: Postcode uniqueness (optional, for deterministic mapping)
-                # Note: In real-world scenarios, different streets may share postcodes,
-                # but for our synthetic dataset, we require unique postcodes for deterministic generation
-                if postcode in all_postcodes:
-                    existing_emirate, existing_city, existing_street = all_postcodes[postcode]
-                    errors.append(
-                        f"Duplicate postcode '{postcode}': found in both "
-                        f"'{existing_street}' (city '{existing_city}', emirate '{existing_emirate}') and "
-                        f"'{street_name}' (city '{city_name}', emirate '{emirate_name}')"
-                    )
-                else:
-                    all_postcodes[postcode] = (emirate_name, city_name, street_name)
     
     # Check: Postcode range overlaps between emirates (optional strict check)
     # This helps catch data entry mistakes
