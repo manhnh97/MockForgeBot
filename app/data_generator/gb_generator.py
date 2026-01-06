@@ -12,7 +12,7 @@ import re
 from typing import Dict, Any, Optional
 from datetime import date
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 GB_ADMIN: Dict[str, Any] = {
@@ -111,23 +111,50 @@ GB_ADMIN: Dict[str, Any] = {
 
 GB_NAMES = {
     "male": [
+        # Common English names
         "James", "David", "Michael", "Andrew", "Daniel", "Christopher", "Matthew", "Mark",
         "Thomas", "Robert", "John", "William", "Richard", "Joseph", "Charles", "Edward",
         "George", "Peter", "Paul", "Steven", "Stephen", "Anthony", "Kevin", "Brian",
+        # Scottish names
         "Fraser", "Alistair", "Callum", "Liam", "Connor", "Ryan", "Sean", "Ewan",
+        "Angus", "Finlay", "Hamish", "Iain", "Jamie", "Malcolm", "Ross", "Stuart",
+        # Welsh names
+        "Dylan", "Rhys", "Owen", "Gareth", "Ieuan", "Evan", "Morgan", "Gethin",
+        # Irish names (Northern Ireland)
+        "Patrick", "Cian", "Oisin", "Declan", "Niall", "Brendan", "Seamus", "Padraig",
+        # Modern popular names
+        "Oliver", "Harry", "Jack", "Charlie", "Oscar", "Leo", "Archie", "Henry"
     ],
     "female": [
+        # Common English names
         "Sarah", "Emma", "Emily", "Olivia", "Sophia", "Jessica", "Charlotte", "Amelia",
         "Lucy", "Grace", "Hannah", "Mia", "Isabella", "Ella", "Lily", "Ava",
         "Chloe", "Megan", "Rachel", "Rebecca", "Laura", "Victoria", "Jennifer", "Nicole",
+        # Scottish/Irish names
         "Caoimhe", "Siobhan", "Niamh", "Aoife", "Fiona", "Kirsty", "Ailsa", "Morag",
+        "Iona", "Eilidh", "Isla", "Skye", "Mairi", "Saoirse", "Ciara", "Orla",
+        # Welsh names
+        "Rhiannon", "Cerys", "Seren", "Carys", "Bethan", "Elin", "Ffion", "Lowri",
+        # Modern popular names
+        "Poppy", "Daisy", "Ruby", "Evie", "Alice", "Freya", "Florence", "Rosie",
+        "Millie", "Sophie", "Scarlett", "Ivy", "Ellie", "Matilda", "Maisie", "Elsie"
     ],
     "last": [
+        # Common English surnames
         "Smith", "Jones", "Williams", "Brown", "Taylor", "Davies", "Wilson", "Evans",
         "Thomas", "Roberts", "Johnson", "Lewis", "Walker", "Robinson", "Wood", "Thompson",
         "White", "Watson", "Jackson", "Wright", "Green", "Harris", "Cooper", "King",
-        "McLeod", "O'Neill", "O'Connor", "MacDonald", "MacLeod", "Campbell", "Stewart", "Murray",
-        "Smith-Brown", "Taylor-Jones", "Williams-Evans", "Brown-Wilson",  # Double surnames
+        # Scottish surnames
+        "McLeod", "MacDonald", "MacLeod", "Campbell", "Stewart", "Murray", "Ross", "Fraser",
+        "Graham", "Hamilton", "Ferguson", "Cameron", "Duncan", "Robertson", "Gordon", "Bruce",
+        # Irish surnames
+        "O'Neill", "O'Connor", "O'Brien", "Murphy", "Kelly", "Ryan", "Walsh", "McCarthy",
+        "Byrne", "Gallagher", "Doherty", "Quinn", "Brennan", "Fitzpatrick", "Donnelly", "Kavanagh",
+        # Welsh surnames
+        "Griffiths", "Hughes", "Morgan", "Rees", "Price", "Lloyd", "Owens", "Parry",
+        # Double surnames (British tradition)
+        "Smith-Brown", "Taylor-Jones", "Williams-Evans", "Brown-Wilson", "Harris-Clark",
+        "Johnson-White", "Davies-Thomas", "Lewis-Edwards", "Walker-Green", "Robinson-Hill"
     ],
 }
 
@@ -352,16 +379,7 @@ def _generate_gb_name(rng: random.Random, gender: str, allow_apostrophe: bool = 
         return f"{first} {last}"
 
 
-def _generate_gb_dob(
-    rng: random.Random,
-    today: date,
-    min_age: int = 25,
-    max_age: int = 65
-) -> str:
-    birth_year = today.year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+
 
 
 def _validate_gb_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
@@ -601,7 +619,7 @@ def generate_gb_profile(seed: Optional[int] = None, edge_case: Optional[str] = N
     # Handle phone edge cases
     force_mobile = edge_case != "landline"
     phone = _generate_gb_phone(rng, force_mobile=force_mobile)
-    birthday = _generate_gb_dob(rng, today, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     street_number = rng.randint(1, 200)
     street_address = f"{street_number} {street_name}"

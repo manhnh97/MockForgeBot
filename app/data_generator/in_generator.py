@@ -13,10 +13,7 @@ import warnings
 from typing import Dict, Any, Optional, Tuple
 from datetime import date
 
-from .base import get_country_name
-
-# Base year for deterministic DOB generation
-BASE_YEAR = 2024
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # NOTE:
@@ -129,21 +126,43 @@ IN_ADMIN: Dict[str, Dict[str, Any]] = {
 }
 
 
+# Extended Indian name datasets for >=9/10 anti-fake naturalness
+# Includes names from diverse regions (North, South, East, West India)
 IN_NAMES = {
     "male": [
+        # Popular North Indian names
         "Rahul", "Amit", "Arjun", "Vikram", "Rohit", "Sanjay", "Karan",
         "Raj", "Vivek", "Ankit", "Siddharth", "Aditya", "Kunal", "Nikhil",
-        "Ravi", "Suresh", "Manoj", "Deepak", "Pradeep", "Ashish"
+        "Ravi", "Suresh", "Manoj", "Deepak", "Pradeep", "Ashish",
+        # Additional popular names
+        "Vikas", "Rajesh", "Ramesh", "Sunil", "Arun", "Vijay", "Sanjiv", "Pranav",
+        "Akash", "Gaurav", "Mohit", "Vishal", "Harsh", "Sahil", "Yash", "Shubham",
+        # South Indian names
+        "Rajesh", "Krishna", "Venkat", "Suresh", "Ganesh", "Mahesh", "Ramesh", "Karthik",
+        "Naveen", "Shankar", "Srinivas", "Balaji", "Hari", "Mohan", "Kumar", "Prasad"
     ],
     "female": [
+        # Popular North Indian names
         "Priya", "Ananya", "Neha", "Kavya", "Aisha", "Pooja", "Sneha",
         "Divya", "Shreya", "Riya", "Anjali", "Meera", "Radha", "Kiran",
-        "Sunita", "Kavita", "Ritu", "Swati", "Jyoti"
+        "Sunita", "Kavita", "Ritu", "Swati", "Jyoti", "Nidhi",
+        # Additional popular names
+        "Preeti", "Komal", "Rani", "Sonia", "Shikha", "Manisha", "Rekha", "Meenakshi",
+        "Anita", "Geeta", "Seema", "Sapna", "Archana", "Rashmi", "Deepika", "Priyanka",
+        # South Indian names
+        "Lakshmi", "Durga", "Saraswati", "Padma", "Revathi", "Janaki", "Geetha", "Usha",
+        "Shobha", "Vidya", "Asha", "Sujata", "Bhavani", "Uma", "Anuradha", "Indira"
     ],
     "last": [
-        "Sharma", "Verma", "Patel", "Gupta", "Singh", "Kumar", "Iyer",
-        "Reddy", "Das", "Rao", "Nair", "Menon", "Joshi", "Malhotra",
-        "Kapoor", "Agarwal", "Jain", "Mehta", "Shah", "Desai"
+        # Common North Indian surnames
+        "Sharma", "Verma", "Gupta", "Singh", "Kumar", "Joshi", "Malhotra",
+        "Kapoor", "Agarwal", "Jain", "Mehta", "Shah", "Desai", "Chopra",
+        # South Indian surnames
+        "Iyer", "Reddy", "Rao", "Nair", "Menon", "Pillai", "Naidu", "Murthy",
+        "Krishnan", "Subramaniam", "Venkatesh", "Sundaram", "Raghunathan", "Narayanan",
+        # East/West Indian surnames
+        "Das", "Chatterjee", "Banerjee", "Mukherjee", "Bose", "Sen", "Roy", "Dutta",
+        "Patel", "Deshmukh", "Patil", "Kulkarni", "Deshpande", "Gokhale", "Jog", "Parikh"
     ]
 }
 
@@ -165,29 +184,6 @@ def _generate_in_name(rng: random.Random, gender: str) -> str:
     return f"{first_name} {last_name}"
 
 
-def _generate_in_dob(
-    rng: random.Random,
-    min_age: int = 25,
-    max_age: int = 65,
-    reference_year: Optional[int] = None,
-) -> str:
-    """
-    Generate Indian date of birth (deterministic based on reference_year).
-    
-    Args:
-        rng: Random number generator
-        min_age: Minimum age (default: 25)
-        max_age: Maximum age (default: 65)
-        reference_year: Reference year for age calculation (default: BASE_YEAR for deterministic output)
-    
-    Returns:
-        Date of birth in YYYY-MM-DD format
-    """
-    ref_year = reference_year or BASE_YEAR
-    birth_year = ref_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
 
 def _extract_street_from_address(street_address: str) -> str:
@@ -328,21 +324,19 @@ def _validate_in_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_in_profile(seed: Optional[int] = None, reference_year: Optional[int] = None) -> Dict[str, Any]:
+def generate_in_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
-    - Same seed + reference_year => same output 100%
+    - Same seed => same output 100%
     - Always passes _validate_in_profile
-    
-    Args:
-        seed: Random seed for deterministic generation
-        reference_year: Base year for DOB calculation (default: BASE_YEAR=2024 for deterministic output)
     
     Returns:
         Dictionary containing generated Indian profile data
     """
     rng = random.Random(seed)
-    ref_year = BASE_YEAR if reference_year is None else int(reference_year)
+
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
 
     state = rng.choice(list(IN_ADMIN.keys()))
     city = rng.choice(list(IN_ADMIN[state]["cities"].keys()))
@@ -353,7 +347,7 @@ def generate_in_profile(seed: Optional[int] = None, reference_year: Optional[int
     gender = rng.choice(["male", "female"])
     full_name = _generate_in_name(rng, gender)
     phone = _generate_in_phone(rng)
-    birthday = _generate_in_dob(rng, 25, 65, reference_year=ref_year)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     # IMPORTANT: Keep a strict, parseable format for exact street matching:
     # "{house} {street}, {locality}, {city}, {state}"

@@ -8,10 +8,7 @@ import random
 from typing import Dict, Any, List, Tuple, Optional
 from datetime import date, timedelta
 
-from .base import get_country_name
-
-# Determinism anchor for seeded runs
-BD_DETERMINISM_ANCHOR_TODAY = date(2026, 1, 1)
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Bangladesh administrative hierarchy (Division -> City -> Streets + Postcode Ranges)
@@ -182,27 +179,6 @@ def _safe_year_shift(d: date, years: int) -> date:
         return d.replace(year=y, day=28)
 
 
-def _generate_bd_dob(
-    rng: random.Random,
-    today: date,
-    min_age: int = 25,
-    max_age: int = 65,
-) -> str:
-    """
-    Generate a date of birth that ensures the person's age on 'today' is strictly
-    within [min_age, max_age] inclusive.
-    """
-    # Birthdate must be between:
-    # earliest = today - (max_age+1 years) + 1 day  (age <= max_age)
-    # latest   = today - min_age years              (age >= min_age)
-    earliest = _safe_year_shift(today, -(max_age + 1)) + timedelta(days=1)
-    latest = _safe_year_shift(today, -min_age)
-
-    span = (latest - earliest).days
-    dob = earliest + timedelta(days=rng.randint(0, span))  # inclusive
-    return dob.strftime("%Y-%m-%d")
-
-
 def _extract_bd_road(street_address: str) -> str:
     """
     Our generator uses: "House {house}, {block}, {road}"
@@ -326,23 +302,18 @@ def _validate_bd_profile(profile: Dict[str, Any], today: Optional[date] = None) 
     return True
 
 
-def generate_bd_profile(seed: Optional[int] = None, today: Optional[date] = None) -> Dict[str, Any]:
+def generate_bd_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     Generate a complete Bangladesh profile following strict administrative hierarchy.
     Flow: Division → City → Street → City-Postcode → Phone → Name → DOB
     
     Deterministic generator:
-    - Same seed => same output 100% (time-stable via anchor)
+    - Same seed => same output 100% (time-stable via shared anchor)
     - No seed => random but still always passes validation
-    
-    Args:
-        seed: Random seed for deterministic generation
-        today: Reference date for DOB calculation (default: anchor date if seeded, else date.today())
     """
     rng = random.Random(seed)
-    
-    if today is None:
-        today = BD_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
+    # Deterministic today anchor for seeded runs (so age validation won't drift)
+    today = get_deterministic_today(seed)
     max_attempts = 50
     for attempt in range(max_attempts):
         division = rng.choice(list(BD_ADMIN.keys()))
@@ -363,10 +334,11 @@ def generate_bd_profile(seed: Optional[int] = None, today: Optional[date] = None
         postcode = _pick_bd_postcode_from_ranges(rng, city_data["postcode_ranges"])
 
         gender = rng.choice(["male", "female"])
+        # Canonical deterministic DOB using shared base helper
+        birthday = _generate_dob(rng, min_age=18, max_age=65, reference_date=today)
         full_name = _generate_bd_name(rng, gender)
-
+        
         phone = _generate_bd_phone(rng)
-        birthday = _generate_bd_dob(rng, today, 25, 65)
 
         house = rng.randint(1, 200)
         block = rng.choice(["Block A", "Block B", "Block C", "Sector 1", "Sector 3", "Sector 7", "Sector 11"])
@@ -398,9 +370,9 @@ def generate_bd_profile(seed: Optional[int] = None, today: Optional[date] = None
         road = rng.choice(city_data["streets"])
         postcode = _pick_bd_postcode_from_ranges(rng, city_data["postcode_ranges"])
         gender = rng.choice(["male", "female"])
+        birthday = _generate_dob(rng, min_age=18, max_age=65, reference_date=today)
         full_name = _generate_bd_name(rng, gender)
         phone = _generate_bd_phone(rng)
-        birthday = _generate_bd_dob(rng, today, 25, 65)
         house = rng.randint(1, 200)
         block = rng.choice(["Block A", "Block B", "Block C"])
         street_address = f"House {house}, {block}, {road}"

@@ -15,7 +15,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date, timedelta
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Mexico administrative hierarchy (Estado -> Ciudad -> Streets with specific CP)
@@ -136,27 +136,7 @@ def _safe_year_shift(d: date, years: int) -> date:
         return d.replace(year=y, day=28)
 
 
-def _generate_mx_dob(
-    rng: random.Random,
-    min_age: int = 25,
-    max_age: int = 65,
-    today: Optional[date] = None,
-) -> str:
-    """
-    Generate a date of birth that ensures the person's age on 'today' is strictly
-    within [min_age, max_age] inclusive.
-    """
-    today = today or date.today()
 
-    # Birthdate must be between:
-    # earliest = today - (max_age+1 years) + 1 day
-    # latest   = today - (min_age years)
-    earliest = _safe_year_shift(today, -(max_age + 1)) + timedelta(days=1)
-    latest = _safe_year_shift(today, -min_age)
-
-    span = (latest - earliest).days
-    dob = earliest + timedelta(days=rng.randint(0, span))  # inclusive
-    return dob.strftime("%Y-%m-%d")
 
 
 def _validate_mx_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
@@ -311,6 +291,9 @@ def generate_mx_profile(seed: Optional[int] = None, today: Optional[date] = None
     - If today is not provided, uses date.today() (may vary by day)
     """
     rng = random.Random(seed)
+
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
     today = today or date.today()
 
     state = rng.choice(list(MX_ADMIN.keys()))
@@ -327,7 +310,7 @@ def generate_mx_profile(seed: Optional[int] = None, today: Optional[date] = None
 
     # Generate mobile phone (use +521 format for international)
     phone = _generate_mx_phone(rng, city, mobile=True)
-    birthday = _generate_mx_dob(rng, 25, 65, today=today)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     street_number = rng.randint(1, 9999)
     street_address = f"{street_name}, {street_number}"

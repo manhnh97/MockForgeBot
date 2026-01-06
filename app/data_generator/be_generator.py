@@ -17,7 +17,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date, datetime
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Belgium administrative hierarchy (Region -> Province -> City/Municipality -> Street + House number)
@@ -259,15 +259,8 @@ def _generate_be_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_be_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
-
-def _validate_be_profile(profile: Dict[str, Any]) -> bool:
+def _validate_be_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for BE profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -290,8 +283,9 @@ def _validate_be_profile(profile: Dict[str, Any]) -> bool:
     - National ID (NISS): Strong but should not hard-block signup (11 digits, DOB must match NISS)
     """
     import re
-    from datetime import datetime, date
+    from datetime import datetime, date as _date
     
+    _today = today or _date.today()
     # Rule 1: Full Name - Dutch/French/German with diacritics, 2-80 characters
     # IMPORTANT: Flexible - can be 1-3 words, can have middle name
     full_name = str(profile.get("full_name", "")).strip()
@@ -402,8 +396,7 @@ def _validate_be_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
-        age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
+        age = _today.year - birth_date.year - ((_today.month, _today.day) < (birth_date.month, birth_date.day))
         
         # Age must be at least 18
         if age < 18 or age > 100:
@@ -416,7 +409,7 @@ def _validate_be_profile(profile: Dict[str, Any]) -> bool:
                 return False
         
         # Date must not be in the future
-        if birth_date > today:
+        if birth_date > _today:
             return False
     except (ValueError, TypeError):
         return False
@@ -466,6 +459,8 @@ def generate_be_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     - No seed => random but still always passes validation
     """
     rng = random.Random(seed)
+    # Deterministic today anchor for seeded runs (so age validation won't drift)
+    today = get_deterministic_today(seed)
 
     # Select region and province
     region = rng.choice(list(BE_ADMIN.keys()))
@@ -481,7 +476,7 @@ def generate_be_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     postal_code = str(city_data[street_name])
 
     gender = rng.choice(["male", "female"])
-    birthday = _generate_be_dob(rng, 25, 65)
+    birthday = _generate_dob(rng, min_age=18, max_age=65, reference_date=today)
     full_name = _generate_be_name(rng, gender)
 
     phone = _generate_be_phone(rng)
@@ -514,7 +509,7 @@ def generate_be_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         niss = _generate_be_niss(rng, birthday, gender)
         profile["national_id"] = niss
 
-    if not _validate_be_profile(profile):
+    if not _validate_be_profile(profile, today=today):
         raise RuntimeError("BE profile generation failed validation unexpectedly.")
 
     return profile

@@ -10,7 +10,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Austria administrative hierarchy (Bundesland -> City -> Streets with specific postcodes)
@@ -117,10 +117,6 @@ AT_MOBILE_PREFIX = [
     "680", "681", "688", "690", "699",
 ]
 
-# Pick any stable anchor you like for seeded determinism.
-# You can also remove this constant and require the caller to pass `today`.
-AT_DETERMINISM_ANCHOR_TODAY = date(2026, 1, 1)
-
 
 def _generate_at_phone(rng: random.Random) -> str:
     # Austria mobile: +43 + 6xx + 7 digits = 10 digits total after +43
@@ -133,18 +129,6 @@ def _generate_at_name(rng: random.Random, gender: str) -> str:
     first = rng.choice(AT_NAMES["male"] if gender == "male" else AT_NAMES["female"])
     last = rng.choice(AT_NAMES["last"])
     return f"{first} {last}"
-
-
-def _generate_at_dob(
-    rng: random.Random,
-    today: date,
-    min_age: int = 25,
-    max_age: int = 65
-) -> str:
-    birth_year = today.year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
 
 def _validate_at_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
@@ -288,7 +272,7 @@ def _validate_at_profile(profile: Dict[str, Any], today: Optional[date] = None) 
     return True
 
 
-def generate_at_profile(seed: Optional[int] = None, today: Optional[date] = None) -> Dict[str, Any]:
+def generate_at_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
     - Same seed => same output 100%
@@ -296,9 +280,8 @@ def generate_at_profile(seed: Optional[int] = None, today: Optional[date] = None
     """
     rng = random.Random(seed)
 
-    # Freeze 'today' for seeded determinism; keep real today for non-seeded randomness.
-    if today is None:
-        today = AT_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
+    # Deterministic today anchor for seeded runs (so age validation won't drift)
+    today = get_deterministic_today(seed)
 
     bundesland = rng.choice(list(AT_ADMIN.keys()))
     bundesland_data = AT_ADMIN[bundesland]
@@ -310,10 +293,10 @@ def generate_at_profile(seed: Optional[int] = None, today: Optional[date] = None
     plz = f"{int(city_data[street_name]):04d}"  # 4 digits for Austria
 
     gender = rng.choice(["male", "female"])
+    birthday = _generate_dob(rng, min_age=18, max_age=65, reference_date=today)
     full_name = _generate_at_name(rng, gender)
 
     phone = _generate_at_phone(rng)
-    birthday = _generate_at_dob(rng, today, 25, 65)
 
     street_number = rng.randint(1, 220)
     street_address = f"{street_name} {street_number}"

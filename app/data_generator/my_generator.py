@@ -10,7 +10,7 @@ from typing import Dict, Any, Optional
 import random
 from datetime import date
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 # Malaysia administrative hierarchy (State -> City -> Streets with specific postcodes)
 # Malaysia postcodes: 5 digits
@@ -134,12 +134,7 @@ def _generate_my_phone(rng: random.Random, synthetic_mode: bool = True) -> str:
         return f"+60{digits}"
 
 
-def _generate_my_dob(rng: random.Random, today: date, min_age: int = 25, max_age: int = 65) -> str:
-    """Generate date of birth in YYYY-MM-DD format."""
-    birth_year = today.year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+
 
 
 def _postcode_in_state_range(state_data: Dict[str, Any], postcode: int) -> bool:
@@ -315,9 +310,9 @@ def generate_my_profile(seed: Optional[int] = None, synthetic_mode: bool = True,
     - No seed => random but still always passes validation
     """
     rng = random.Random(seed)
-    
-    if today is None:
-        today = MY_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
+
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
 
     state = rng.choice(list(MY_ADMIN.keys()))
     state_data = MY_ADMIN[state]
@@ -331,7 +326,7 @@ def generate_my_profile(seed: Optional[int] = None, synthetic_mode: bool = True,
     full_name = _generate_my_name(rng, gender, synthetic_mode=synthetic_mode)
 
     phone = _generate_my_phone(rng, synthetic_mode=synthetic_mode)
-    birthday = _generate_my_dob(rng, today, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     if synthetic_mode:
         unit = f"No. {rng.randint(1, 99)}, Taman Ujian"

@@ -17,7 +17,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Jordan administrative hierarchy (Governorate -> City -> Area/District -> Street/Landmark)
@@ -177,12 +177,7 @@ def _generate_jo_name(rng: random.Random, gender: str) -> str:
     return f"{first} {father} {grandfather} {last}"
 
 
-def _generate_jo_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+
 
 
 def _validate_jo_profile(profile: Dict[str, Any]) -> bool:
@@ -234,12 +229,8 @@ def _validate_jo_profile(profile: Dict[str, Any]) -> bool:
     # Rule 4: City exists in governorate
     city = str(profile.get("city", "")).strip()
     governorate_data = JO_ADMIN[governorate]
-    city_found = False
-    for city_data in governorate_data["cities"].values():
-        if city in city_data:
-            city_found = True
-            break
-    if not city_found:
+    # Cities are stored as keys under governorate_data["cities"]
+    if city not in governorate_data["cities"]:
         return False
     
     # Rule 5: Postal Code - Optional, 5 digits format-only (no cross-check with city)
@@ -345,6 +336,9 @@ def generate_jo_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     rng = random.Random(seed)
 
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
+
     governorate = rng.choice(list(JO_ADMIN.keys()))
     governorate_data = JO_ADMIN[governorate]
 
@@ -357,7 +351,7 @@ def generate_jo_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     full_name = _generate_jo_name(rng, gender)
 
     phone = _generate_jo_phone(rng)
-    birthday = _generate_jo_dob(rng, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
     
     # Postal code: Optional, 5 digits format-only (no cross-check with city)
     # 60% chance of empty, 40% chance of 5-digit code

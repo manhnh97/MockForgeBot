@@ -5,11 +5,12 @@ services:
     restart: unless-stopped
     command: uvicorn app.api:app --host 0.0.0.0 --port 8000 --log-level warning
     ports:
-      - "8000:8000"
+      - "${API_PORT:-8080}:8000"
     environment:
       - PYTHONPATH=/app
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - LOG_DIR=${LOG_DIR:-logs}
+      - DATABASE_URL=${DATABASE_URL:-postgresql://mockforge:p6boZnEKdAprNbrshwGx@db:5432/mockforge}
       - VALIDATE_DATASETS_ON_IMPORT=${VALIDATE_DATASETS_ON_IMPORT:-0}
     volumes:
       - ./app:/app/app
@@ -19,6 +20,9 @@ services:
       options:
         max-size: "20m"
         max-file: "10"
+    depends_on:
+      - db
+      - redis
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/"]
       interval: 30s
@@ -40,6 +44,7 @@ services:
       - BOT_SESSION_NAME=${BOT_SESSION_NAME:-mock_forge_bot}
       - LOG_LEVEL=${LOG_LEVEL:-DEBUG}
       - LOG_DIR=${LOG_DIR:-logs}
+      - DATABASE_URL=${DATABASE_URL:-postgresql://mockforge:p6boZnEKdAprNbrshwGx@db:5432/mockforge}
       - VALIDATE_DATASETS_ON_IMPORT=${VALIDATE_DATASETS_ON_IMPORT:-0}
     volumes:
       - ./app:/app/app
@@ -51,4 +56,33 @@ services:
         max-file: "10"
     depends_on:
       - api
+      - db
+      - redis
+
+  db:
+    image: postgres:15
+    container_name: mock_forge_db
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-mockforge}
+      - POSTGRES_USER=${POSTGRES_USER:-mockforge}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-p6boZnEKdAprNbrshwGx}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+  redis:
+    image: redis:7-alpine
+    container_name: mock_forge_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    volumes:
+      - redisdata:/data
+
+volumes:
+  pgdata:
+  redisdata:
 

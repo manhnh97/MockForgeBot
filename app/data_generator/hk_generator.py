@@ -14,7 +14,7 @@ import re
 from datetime import date
 from typing import Any, Dict, Optional
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 HK_ADMIN = {
@@ -115,11 +115,6 @@ def _generate_hk_name(rng: random.Random, tag: str) -> str:
     return f"{tag} HK USER {_digits(rng, 6)}"
 
 
-def _generate_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    year = date.today().year - rng.randint(min_age, max_age)
-    month = rng.randint(1, 12)
-    day = rng.randint(1, 28)
-    return f"{year}-{month:02d}-{day:02d}"
 
 
 def validate_hk_profile(profile: Dict[str, Any], tag: str) -> bool:
@@ -268,7 +263,7 @@ def generate_hk_profile(*, seed: Optional[int] = None, tag: str = "SYNTHETIC") -
         "city": district,          # district
         "state_or_region": region, # region
         "gender": rng.choice(["male", "female"]),
-        "birthday": _generate_dob(rng, 25, 65),
+        "birthday": _generate_dob(rng, min_age=25, max_age=65, reference_date=today),
         "phone": _generate_hk_phone(rng),
         "street_address": street_address,
         "postal_code": "N/A",      # HK typically has no postal code

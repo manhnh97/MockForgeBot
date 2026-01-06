@@ -16,7 +16,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Bermuda administrative hierarchy (Parish -> City/Area -> Streets with postal codes)
@@ -158,15 +158,10 @@ def _generate_bm_name(rng: random.Random, gender: str) -> str:
     return f"{first} {middle} {last}"
 
 
-def _generate_bm_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
 
-def _validate_bm_profile(profile: Dict[str, Any]) -> bool:
+
+def _validate_bm_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for BM profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -188,8 +183,9 @@ def _validate_bm_profile(profile: Dict[str, Any]) -> bool:
     - Name: UK/Caribbean style (1-3 words, may have middle name)
     """
     import re
-    from datetime import datetime, date
+    from datetime import datetime, date as _date
     
+    _today = today or _date.today()
     # Rule 1: Full Name - Latin letters + spaces, 2-80 characters
     # IMPORTANT: UK/Caribbean style - 1-3 words allowed, may have middle name
     full_name = str(profile.get("full_name", "")).strip()
@@ -306,8 +302,7 @@ def _validate_bm_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
-        age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
+        age = _today.year - birth_date.year - ((_today.month, _today.day) < (birth_date.month, birth_date.day))
         
         # Age must be at least 18
         if age < 18 or age > 100:
@@ -320,7 +315,7 @@ def _validate_bm_profile(profile: Dict[str, Any]) -> bool:
                 return False
         
         # Date must not be in the future
-        if birth_date > today:
+        if birth_date > _today:
             return False
     except (ValueError, TypeError):
         return False
@@ -342,6 +337,9 @@ def generate_bm_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     rng = random.Random(seed)
 
+    # Deterministic today anchor for seeded runs (so age validation won't drift)
+    today = get_deterministic_today(seed)
+
     parish = rng.choice(list(BM_ADMIN.keys()))
     parish_data = BM_ADMIN[parish]
 
@@ -352,10 +350,10 @@ def generate_bm_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     postal_code = city_data[street_name]
 
     gender = rng.choice(["male", "female"])
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
     full_name = _generate_bm_name(rng, gender)
 
     phone = _generate_bm_phone(rng)
-    birthday = _generate_bm_dob(rng, 25, 65)
 
     # Generate street address (may include house name or house number)
     house_names = ["Rose Cottage", "Sea View", "Sunset Villa", "Ocean Breeze", "Palm House", "Coral Reef"]
@@ -388,7 +386,7 @@ def generate_bm_profile(seed: Optional[int] = None) -> Dict[str, Any]:
         national_id = "".join(str(rng.randint(0, 9)) for _ in range(rng.randint(8, 12)))
         profile["national_id"] = national_id
 
-    if not _validate_bm_profile(profile):
+    if not _validate_bm_profile(profile, today=today):
         raise RuntimeError("BM profile generation failed validation unexpectedly.")
 
     return profile

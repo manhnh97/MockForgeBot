@@ -30,8 +30,9 @@ from data_generator import (
     generate_credit_card_number,
     generate_expiry_date,
     generate_cvv,
-    get_bin_info_cached
+    get_bin_info_cached,
 )
+from db import fetch_bin_info
 from identity_tracker import tracker
 from iban_service import IBANGenerationError, generate_iban
 from utils.country import (
@@ -426,9 +427,7 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
                 all_cards.extend(cards)
                 
                 # Extract BIN prefix
-                bin_prefix = bin_pattern.replace('x', '').replace('X', '')[:BIN_LENGTH]
-                if len(bin_prefix) < BIN_LENGTH:
-                    bin_prefix = bin_prefix.ljust(BIN_LENGTH, '0')
+                bin_prefix = _extract_bin_prefix(bin_pattern)
                 
                 # Extract BINs from cards for this BIN
                 bins_for_this = [card[:BIN_LENGTH] for card in cards]
@@ -516,56 +515,34 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
             parse_mode=ParseMode.HTML
         )
 
-async def handle_credit_card_generation(client: Client, message: Message, bin_pattern: str, quantity: int = DEFAULT_CARD_QUANTITY) -> None:
-    """Handle credit card generation with BIN pattern"""
-    try:
-        await client.send_chat_action(message.chat.id, ChatAction.TYPING)
-        
-        start_time = time.perf_counter()
-        
-        # Extract BIN prefix (first 6 digits)
-        bin_prefix = bin_pattern.replace('x', '').replace('X', '')[:BIN_LENGTH]
-        if len(bin_prefix) < BIN_LENGTH:
-            # Pad with zeros if needed
-            bin_prefix = bin_prefix.ljust(BIN_LENGTH, '0')
-        
-        # Limit quantity between 1 and MAX_CARD_QUANTITY
-        count = max(MIN_CARD_QUANTITY, min(MAX_CARD_QUANTITY, quantity))
-        cards = generate_credit_card_number(bin_pattern, count)
-        
-        # Generate output (fixed PIPE format: CARD|MM|YYYY|CVV)
-        output_lines = ["🎲 <b>Generate Test Cards</b>\n"]
-        
-        for card in cards:
-            expiry_month, expiry_year = generate_expiry_date()
-            cvv = generate_cvv()
-            output_lines.append(f"<code>{card}|{expiry_month}|{expiry_year}|{cvv}</code>")
-        
-        elapsed_time = time.perf_counter() - start_time
-        output_lines.append(f"\n<b>Amount:</b> {count} • <b>Time:</b> {elapsed_time:.2f}s")
-        output_lines.append("")
-        output_lines.append(f"<b>BIN:</b> <code>{bin_prefix}</code>")
-        
-        requester_name = get_requester_name(message)
-        bot_name = await get_bot_username(client)
-        output_lines.append(f"<b>👤 Requester:</b> {html.escape(requester_name)}")
-        output_lines.append(f"<b>🤖 Bot:</b> {bot_name}")
-        
-        output = "\n".join(output_lines)
-        await message.reply(output, parse_mode=ParseMode.HTML)
-        # Send copy to admin if user is not admin
-        await send_to_admin(client, message, output, message.text)
-        
-        
-    except Exception as e:
-        error_trace = traceback.format_exc()
-        logger.error(f"Error generating credit cards: {str(e)}\n{error_trace}")
-        await message.reply(
-            f"❌ <b>Error</b>\n\n"
-            f"Failed to generate credit cards: {str(e)}\n\n"
-            "Please check the BIN pattern format.",
-            parse_mode=ParseMode.HTML
-        )
+def _format_bin_info_block(bin_prefix: str, bin_info: Dict[str, str]) -> list[str]:
+    """Format BIN information block for output."""
+    return [
+        "━━━━━━━━━━━━━━",
+        f"💳 <b>BIN:</b> <code>{bin_prefix}</code>",
+        f"<b>INFO:</b> {bin_info['type']} - {bin_info['network']}",
+        f"<b>Bank:</b> {bin_info['bank'] or 'Unknown Bank'}",
+        f"<b>Country:</b> {bin_info['country']}({bin_info['country_code']}) {get_country_flag_emoji(bin_info['country_code'])}",
+        "━━━━━━━━━━━━━━",
+    ]
+
+
+def _format_footer(message: Message, bot_name: str) -> list[str]:
+    """Format footer with requester and bot info."""
+    requester_name = get_requester_name(message)
+    return [
+        f"👤 <b>Requester:</b> {html.escape(requester_name)}",
+        f"🤖 <b>Bot:</b> {bot_name}",
+    ]
+
+
+def _extract_bin_prefix(bin_pattern: str) -> str:
+    """Extract and normalize BIN prefix from pattern."""
+    bin_prefix = bin_pattern.replace('x', '').replace('X', '')[:BIN_LENGTH]
+    if len(bin_prefix) < BIN_LENGTH:
+        bin_prefix = bin_prefix.ljust(BIN_LENGTH, '0')
+    return bin_prefix
+
 
 async def get_bin_info_with_ai(
     client: Client, 
@@ -583,7 +560,17 @@ async def get_bin_info_with_ai(
     Returns:
         Dictionary with BIN information (type, network, level, bank, country, country_code)
     """
-    # BIN caching and normalization is now handled by get_bin_info_cached()
+    # First try database-backed lookup; fall back to in-memory cached BINs
+    try:
+        db_info = fetch_bin_info(bin_prefix)
+    except Exception as e:
+        logger.debug(f"BIN DB lookup failed for {bin_prefix}: {e}")
+        db_info = None
+
+    if db_info:
+        return db_info
+
+    # Fallback to in-memory/cached BIN info
     return get_bin_info_cached(bin_prefix)
 
 async def handle_credit_card_generation_advanced(client: Client, message: Message, pattern: str, quantity: int = DEFAULT_CARD_QUANTITY) -> None:
@@ -607,9 +594,7 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
         bin_pattern, mm_pattern, yyyy_pattern, cvv_pattern = parts
         
         # Extract BIN prefix
-        bin_prefix = bin_pattern.replace('x', '').replace('X', '')[:BIN_LENGTH]
-        if len(bin_prefix) < BIN_LENGTH:
-            bin_prefix = bin_prefix.ljust(BIN_LENGTH, '0')
+        bin_prefix = _extract_bin_prefix(bin_pattern)
         
         # Limit quantity between 1 and MAX_CARD_QUANTITY
         count = max(MIN_CARD_QUANTITY, min(MAX_CARD_QUANTITY, quantity))
@@ -671,8 +656,12 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
             await send_to_admin(client, message, "", message.text)
             return
         
+        # Fetch BIN info (DB first, then in-memory)
+        bin_info = await get_bin_info_with_ai(client, bin_prefix, message.chat.id)
+        flag = get_country_flag_emoji(bin_info["country_code"])
+
         # Format output for quantities < threshold
-        output_lines = ["🎲 <b>Generate Test Cards</b>\n"]
+        output_lines = ["🎲 Generate Test Cards\n"]
         
         for card in cards:
             # Parse MM pattern
@@ -704,14 +693,10 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
             
             output_lines.append(f"<code>{card}|{expiry_month}|{expiry_year}|{cvv}</code>")
         
-        elapsed_time = time.perf_counter() - start_time
-        output_lines.append(f"\n<b>Amount:</b> {count} • <b>Time:</b> {elapsed_time:.2f}s")
-        output_lines.append("")
-        
-        requester_name = get_requester_name(message)
+        # Add BIN info block and footer
+        output_lines.extend(_format_bin_info_block(bin_prefix, bin_info))
         bot_name = await get_bot_username(client)
-        output_lines.append(f"<b>👤 Requester:</b> {html.escape(requester_name)}")
-        output_lines.append(f"<b>🤖 Bot:</b> {bot_name}")
+        output_lines.extend(_format_footer(message, bot_name))
         
         output = "\n".join(output_lines)
         await message.reply(output, parse_mode=ParseMode.HTML)
@@ -766,7 +751,6 @@ async def handle_bin_command(client: Client, message: Message) -> None:
         f"<b>BIN:</b> <code>{bin_input}</code>",
         f"<b>Type:</b> {bin_info['type']}",
         f"<b>Network:</b> {bin_info['network']}",
-        f"<b>Level:</b> {bin_info['level']}",
         f"<b>Bank:</b> {bin_info['bank']}",
         f"<b>Country:</b> {bin_info['country']} ({bin_info['country_code']}) {get_country_flag_emoji(bin_info['country_code'])}"
     ]

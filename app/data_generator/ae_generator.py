@@ -13,9 +13,10 @@ deterministic mapping and internal consistency. These are NOT real UAE postal co
 import os
 import random
 import warnings
+from datetime import date
 from typing import Dict, Any, Optional, Tuple
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # UAE administrative hierarchy (Emirate -> City -> Streets with specific postal codes)
@@ -85,11 +86,6 @@ AE_NAMES = {
 # Format: +971 + 2-digit prefix + 7 digits = 9 digits total
 AE_MOBILE_PREFIXES = ["50", "52", "54", "55", "56", "58"]
 
-# Base year for deterministic date generation (fixed to avoid time-dependent output)
-# Same seed will produce same DOB regardless of when code runs
-BASE_YEAR = 2024
-
-
 def _generate_ae_phone(rng: random.Random) -> str:
     """Generate UAE phone number: +971 + 2-digit prefix (50/52/54/55/56/58) + 7 digits = 9 digits total"""
     prefix = rng.choice(AE_MOBILE_PREFIXES)  # 2 digits: 50, 52, 54, 55, 56, 58
@@ -103,28 +99,8 @@ def _generate_ae_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_ae_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, reference_year: Optional[int] = None) -> str:
-    """
-    Generate UAE date of birth.
-    
-    Args:
-        rng: Random instance for deterministic generation
-        min_age: Minimum age (default: 25)
-        max_age: Maximum age (default: 65)
-        reference_year: Reference year for age calculation (default: BASE_YEAR for deterministic output)
-    
-    Returns:
-        Birthday string in YYYY-MM-DD format
-    """
-    if reference_year is None:
-        reference_year = BASE_YEAR
-    birth_year = reference_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
-
-def _validate_ae_profile(profile: Dict[str, Any]) -> bool:
+def _validate_ae_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for AE profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -245,8 +221,8 @@ def _validate_ae_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
-        age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
+        _today = today or date.today()
+        age = _today.year - birth_date.year - ((_today.month, _today.day) < (birth_date.month, birth_date.day))
         
         # Age must be between 18 and 100
         if age < 18 or age > 100:
@@ -259,7 +235,7 @@ def _validate_ae_profile(profile: Dict[str, Any]) -> bool:
                 return False
         
         # Date must not be in the future
-        if birth_date > today:
+        if birth_date > _today:
             return False
     except (ValueError, TypeError):
         return False
@@ -407,22 +383,20 @@ if _VALIDATE_ON_IMPORT:
         )
 
 
-def generate_ae_profile(seed: Optional[int] = None, reference_year: Optional[int] = None) -> Dict[str, Any]:
+def generate_ae_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
-    - Same seed + reference_year => same output 100%
+    - Same seed => same output 100%
     - No seed => random but still always passes validation
-    
-    Args:
-        seed: Random seed for deterministic generation
-        reference_year: Reference year for age calculation (default: BASE_YEAR=2024 for deterministic output).
-                       When None, uses BASE_YEAR to ensure same seed produces same DOB regardless of when code runs.
     
     Returns:
         Dict containing AE profile with all required fields (country, name, city, emirate, gender,
         birthday, phone, street_address, postal_code).
     """
     rng = random.Random(seed)
+
+    # Deterministic today anchor for seeded runs (so age validation won't drift)
+    today = get_deterministic_today(seed)
 
     emirate = rng.choice(list(AE_ADMIN.keys()))
     emirate_data = AE_ADMIN[emirate]
@@ -434,11 +408,10 @@ def generate_ae_profile(seed: Optional[int] = None, reference_year: Optional[int
     postcode = f"{city_data[street_name]:05d}"
 
     gender = rng.choice(["male", "female"])
+    birthday = _generate_dob(rng, min_age=18, max_age=65, reference_date=today)
     full_name = _generate_ae_name(rng, gender)
 
     phone = _generate_ae_phone(rng)
-    birthday = _generate_ae_dob(rng, 25, 65, reference_year=reference_year)
-
     street_number = rng.randint(1, 9999)
     street_address = f"{street_number} {street_name}"
 
@@ -455,7 +428,7 @@ def generate_ae_profile(seed: Optional[int] = None, reference_year: Optional[int
         "postal_code": postcode,
     }
 
-    if not _validate_ae_profile(profile):
+    if not _validate_ae_profile(profile, today=today):
         raise RuntimeError("AE profile generation failed validation unexpectedly.")
 
     return profile

@@ -10,7 +10,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date, timedelta
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Brazil administrative hierarchy (Estado -> Cidade -> Streets with specific CEP)
@@ -70,22 +70,39 @@ BR_ADMIN: Dict[str, Dict[str, Any]] = {
     },
 }
 
-# Brazilian names dataset
+# Brazilian names dataset - Extended for >=9/10 anti-fake naturalness
 BR_NAMES = {
     "male": [
+        # Popular modern Brazilian male names
         "João", "Pedro", "Lucas", "Gabriel", "Rafael", "Felipe", "Bruno",
         "Carlos", "André", "Thiago", "Marcos", "Rodrigo", "Daniel", "Ricardo",
         "Paulo", "Fernando", "Eduardo", "Gustavo", "Diego", "Leonardo",
+        # Traditional Brazilian names
+        "Antônio", "José", "Francisco", "Luiz", "Marcelo", "Roberto", "Sérgio", "Cláudio",
+        "Renato", "Fábio", "Rogério", "Leandro", "Márcio", "Alexandre", "Henrique", "Vinícius",
+        # Additional names
+        "Caio", "Mateus", "Arthur", "Enzo", "Davi", "Bernardo", "Heitor", "Theo"
     ],
     "female": [
+        # Popular modern Brazilian female names
         "Maria", "Ana", "Juliana", "Fernanda", "Patrícia", "Mariana", "Beatriz",
         "Camila", "Carolina", "Amanda", "Larissa", "Bruna", "Isabela", "Gabriela",
         "Laura", "Clara", "Sofia", "Valentina", "Isabella", "Manuela",
+        # Traditional Brazilian names
+        "Adriana", "Sandra", "Mônica", "Cláudia", "Cristiane", "Luciana", "Simone", "Andréia",
+        "Rosana", "Carla", "Daniela", "Aline", "Renata", "Tatiana", "Letícia", "Priscila",
+        # Additional names
+        "Helena", "Alice", "Lívia", "Luana", "Vitória", "Giovanna", "Isadora", "Marina"
     ],
     "last": [
+        # Most common Brazilian surnames
         "Silva", "Santos", "Oliveira", "Souza", "Rodrigues", "Ferreira", "Alves",
         "Pereira", "Lima", "Gomes", "Ribeiro", "Carvalho", "Almeida", "Martins",
         "Araújo", "Monteiro", "Mendes", "Barros", "Freitas", "Dias",
+        # Additional common surnames
+        "Correia", "Vieira", "Nascimento", "Moura", "Moreira", "Nunes", "Barbosa", "Costa",
+        "Andrade", "Melo", "Teixeira", "Cardoso", "Pinto", "Azevedo", "Cavalcanti", "Machado",
+        "Soares", "Campos", "Miranda", "Rocha", "Lopes", "Ramos", "Batista", "Fernandes"
     ],
 }
 
@@ -120,14 +137,7 @@ def _safe_year_shift(d: date, years: int) -> date:
         return d.replace(year=y, day=28)  # Feb 29 -> Feb 28
 
 
-def _generate_br_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, today: Optional[date] = None) -> str:
-    """Generate DOB ensuring age is strictly in [min_age, max_age] range."""
-    today = today or date.today()
-    earliest = _safe_year_shift(today, -(max_age + 1)) + timedelta(days=1)
-    latest = _safe_year_shift(today, -min_age)
-    span = (latest - earliest).days
-    dob = earliest + timedelta(days=rng.randint(0, span))  # inclusive
-    return dob.strftime("%Y-%m-%d")
+
 
 
 def _validate_br_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
@@ -264,8 +274,8 @@ def _validate_br_profile(profile: Dict[str, Any], today: Optional[date] = None) 
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = today or date.today()
-        age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
+        _today = today or date.today()
+        age = _today.year - birth_date.year - ((_today.month, _today.day) < (birth_date.month, birth_date.day))
         
         # Age must be between 18 and 100
         if age < 18 or age > 100:
@@ -278,7 +288,7 @@ def _validate_br_profile(profile: Dict[str, Any], today: Optional[date] = None) 
                 return False
         
         # Date must not be in the future
-        if birth_date > today:
+        if birth_date > _today:
             return False
     except (ValueError, TypeError):
         return False
@@ -286,14 +296,16 @@ def _validate_br_profile(profile: Dict[str, Any], today: Optional[date] = None) 
     return True
 
 
-def generate_br_profile(seed: Optional[int] = None, today: Optional[date] = None) -> Dict[str, Any]:
+def generate_br_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
     - Same seed => same output 100%
     - No seed => random but still always passes validation
-    - Pass today for deterministic date-dependent fields (DOB, age validation)
     """
     rng = random.Random(seed)
+
+    # Deterministic today anchor for seeded runs (so age validation won't drift)
+    today = get_deterministic_today(seed)
 
     state = rng.choice(list(BR_ADMIN.keys()))
     state_data = BR_ADMIN[state]
@@ -305,10 +317,10 @@ def generate_br_profile(seed: Optional[int] = None, today: Optional[date] = None
     cep = city_data[street_name]  # exact, no variation
 
     gender = rng.choice(["male", "female"])
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
     full_name = _generate_br_name(rng, gender)
 
     phone = _generate_br_phone(rng)
-    birthday = _generate_br_dob(rng, 25, 65, today=today)
 
     street_number = rng.randint(1, 9999)
     street_address = f"{street_name}, {street_number}"

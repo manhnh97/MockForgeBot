@@ -16,9 +16,10 @@ NOTE: Afghanistan is "high edge-case" market:
 import os
 import random
 import warnings
+from datetime import date
 from typing import Dict, Any, Optional, Tuple
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Afghanistan administrative hierarchy (Province -> City/District -> Areas)
@@ -118,11 +119,6 @@ AF_NAMES = {
 # Mobile prefix: 7 (after +93)
 # Common mistake: +9307... (extra 0) - should be +937...
 
-# Base year for deterministic date generation (fixed to avoid time-dependent output)
-# Same seed will produce same DOB regardless of when code runs
-BASE_YEAR = 2024
-
-
 def _generate_af_phone(rng: random.Random) -> str:
     """Generate Afghanistan phone number: +937 + 8 digits (mobile format)"""
     # Format: +937 + 8 digits = 9 digits total after +93
@@ -169,28 +165,7 @@ def _generate_af_name(rng: random.Random, gender: str) -> str:
         return f"{first} {last}"
 
 
-def _generate_af_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, reference_year: Optional[int] = None) -> str:
-    """
-    Generate Afghanistan date of birth.
-    
-    Args:
-        rng: Random instance for deterministic generation
-        min_age: Minimum age (default: 25)
-        max_age: Maximum age (default: 65)
-        reference_year: Reference year for age calculation (default: BASE_YEAR for deterministic output)
-    
-    Returns:
-        Birthday string in YYYY-MM-DD format
-    """
-    if reference_year is None:
-        reference_year = BASE_YEAR
-    birth_year = reference_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
-
-
-def _validate_af_profile(profile: Dict[str, Any]) -> bool:
+def _validate_af_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for AF profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -326,8 +301,8 @@ def _validate_af_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
-        age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
+        _today = today or date.today()
+        age = _today.year - birth_date.year - ((_today.month, _today.day) < (birth_date.month, birth_date.day))
         
         # Age must be at least 18
         if age < 18 or age > 100:
@@ -340,7 +315,7 @@ def _validate_af_profile(profile: Dict[str, Any]) -> bool:
                 return False
         
         # Date must not be in the future
-        if birth_date > today:
+        if birth_date > _today:
             return False
     except (ValueError, TypeError):
         return False
@@ -463,22 +438,20 @@ if _VALIDATE_ON_IMPORT:
         )
 
 
-def generate_af_profile(seed: Optional[int] = None, reference_year: Optional[int] = None) -> Dict[str, Any]:
+def generate_af_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
-    - Same seed + reference_year => same output 100%
+    - Same seed => same output 100%
     - No seed => random but still always passes validation
-    
-    Args:
-        seed: Random seed for deterministic generation
-        reference_year: Reference year for age calculation (default: BASE_YEAR=2024 for deterministic output).
-                       When None, uses BASE_YEAR to ensure same seed produces same DOB regardless of when code runs.
     
     Returns:
         Dict containing AF profile with all required fields (country, name, city, province, gender,
         birthday, phone, street_address, postal_code). May include optional national_id.
     """
     rng = random.Random(seed)
+
+    # Deterministic today anchor for seeded runs (so age validation won't drift)
+    today = get_deterministic_today(seed)
 
     province = rng.choice(list(AF_ADMIN.keys()))
     province_data = AF_ADMIN[province]
@@ -489,10 +462,10 @@ def generate_af_profile(seed: Optional[int] = None, reference_year: Optional[int
     area = rng.choice(list(city_data.keys()))
 
     gender = rng.choice(["male", "female"])
+    birthday = _generate_dob(rng, min_age=18, max_age=65, reference_date=today)
     full_name = _generate_af_name(rng, gender)
 
     phone = _generate_af_phone(rng)
-    birthday = _generate_af_dob(rng, 25, 65, reference_year=reference_year)
     
     # Postal code: Afghanistan has NO standard postal code
     # 70% chance of empty, 30% chance of placeholder
@@ -529,7 +502,7 @@ def generate_af_profile(seed: Optional[int] = None, reference_year: Optional[int
         national_id = "".join(str(rng.randint(0, 9)) for _ in range(rng.randint(8, 12)))
         profile["national_id"] = national_id
 
-    if not _validate_af_profile(profile):
+    if not _validate_af_profile(profile, today=today):
         raise RuntimeError("AF profile generation failed validation unexpectedly.")
 
     return profile

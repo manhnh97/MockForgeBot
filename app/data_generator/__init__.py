@@ -646,7 +646,7 @@ def _generate_generic_profile(iso_code: str) -> Dict[str, Any]:
     postal_code, city = generate_postal_code_and_city(iso_code, state_name)
     
     # Generate phone number validated with phonenumbers
-    phone = generate_phone_with_validation(iso_code, state_name)
+    phone = generate_phone_with_validation(iso_code)
     
     # Generate street address
     street_address = generate_street_address(iso_code)

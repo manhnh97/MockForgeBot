@@ -14,7 +14,7 @@ import re
 from typing import Dict, Any, Tuple, Optional
 from datetime import date
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 # -----------------------------
 # Admin hierarchy (Province -> District -> Streets)
@@ -90,21 +90,39 @@ VN_ADMIN: Dict[str, Dict[str, Any]] = {
 }
 
 # -----------------------------
-# Names (simple synthetic set)
+# Names (comprehensive Vietnamese name dataset)
 # -----------------------------
 # CRITICAL: Avoid titles/honorifics inside names; output format is "Last Given"
+# Extended dataset for >=9/10 anti-fake naturalness score
 VN_NAMES: Dict[str, list] = {
     "male": [
-        "Tuấn", "Thành", "Hùng", "Minh", "Dũng", "Nam", "Quang", "Huy", "Đức",
-        "Long", "Phong", "Khoa", "Bảo", "Khôi", "Việt", "Hoàng", "Sơn", "Tùng", "Linh", "Anh"
+        # Popular modern names
+        "Tuấn", "Thành", "Hùng", "Minh", "Dũng", "Nam", "Quang", "Huy", "Đức", "Long",
+        "Phong", "Khoa", "Bảo", "Khôi", "Việt", "Hoàng", "Sơn", "Tùng", "Linh", "Anh",
+        # Traditional and classic names
+        "Hiếu", "Trung", "Cường", "Hải", "Đạt", "Kiên", "Nghĩa", "Nhân", "Tài", "Trọng",
+        "Vinh", "Phúc", "Lộc", "Thắng", "Hòa", "Bình", "An", "Toàn", "Hưng", "Phát",
+        # Additional popular names
+        "Tiến", "Khang", "Đăng", "Công", "Thanh", "Quốc", "Khánh", "Lâm", "Thiện", "Duy",
+        "Nhật", "Trí", "Tâm", "Hiển", "Thuận", "Vượng", "Sang", "Thịnh", "Phương", "Ngọc"
     ],
     "female": [
+        # Popular modern names
         "Yến", "Duyên", "Lan", "Hương", "Mai", "Linh", "Hoa", "Nga", "Thảo", "Trang",
-        "Phương", "Vy", "My", "Uyên", "Quỳnh", "Ngọc", "Hạnh", "Tâm", "Diệu", "Anh"
+        "Phương", "Vy", "My", "Uyên", "Quỳnh", "Ngọc", "Hạnh", "Tâm", "Diệu", "Anh",
+        # Traditional and classic names
+        "Hà", "Hiền", "Hồng", "Huệ", "Loan", "Ly", "Ngân", "Nhung", "Thu", "Thủy",
+        "Vân", "Xuân", "Yên", "Ánh", "Bích", "Châu", "Cúc", "Đào", "Giang", "Kim",
+        # Additional popular names
+        "Thanh", "Trâm", "Trinh", "Tuyết", "Như", "Nhi", "Khánh", "Thùy", "Hằng", "Hoài",
+        "Minh", "Nhã", "Oanh", "Phượng", "Sen", "Thúy", "Trà", "Tuyền", "Vui", "Yến Vi"
     ],
     "last": [
+        # Most common Vietnamese surnames (top 30+)
         "Nguyễn", "Trần", "Lê", "Phạm", "Hoàng", "Vũ", "Võ", "Đặng", "Bùi", "Đỗ",
-        "Hồ", "Ngô", "Dương", "Lý", "Trương", "Vương", "Đinh", "Đào", "Tạ", "Phan"
+        "Hồ", "Ngô", "Dương", "Lý", "Trương", "Vương", "Đinh", "Đào", "Tạ", "Phan",
+        "Huỳnh", "Mai", "Trịnh", "Lương", "Tô", "Chu", "Cao", "Lại", "Hà", "Đoàn",
+        "Quách", "Tăng", "Từ", "Thái", "Kiều", "La", "Mạc", "Nghiêm", "Ông", "Sử"
     ],
 }
 
@@ -131,10 +149,6 @@ VN_MOBILE_PREFIX_INTL = [
 # Pattern uses ^ anchor and IGNORECASE, so we can use .match() directly
 _LEADING_HONORIFIC_RE = re.compile(r"^(bác|chị|anh|chú|cô|dì|ông|bà|em|cháu)\b", re.IGNORECASE)
 
-# Base year for deterministic date generation (fixed to avoid time-dependent output)
-# Same seed will produce same DOB regardless of when code runs
-BASE_YEAR = 2024
-
 def _generate_vn_name(rng: random.Random, gender: str) -> str:
     """Generate Vietnamese name from dataset (Last + Given)."""
     given = rng.choice(VN_NAMES["male"] if gender.lower() == "male" else VN_NAMES["female"])
@@ -151,25 +165,6 @@ def _generate_vn_phone(rng: random.Random) -> str:
     rest = "".join(str(rng.randint(0, 9)) for _ in range(7))
     return f"+84{head}{rest}"
 
-def _generate_vn_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, reference_year: Optional[int] = None) -> str:
-    """
-    Generate Vietnam date of birth.
-    
-    Args:
-        rng: Random instance for deterministic generation
-        min_age: Minimum age (default: 25)
-        max_age: Maximum age (default: 65)
-        reference_year: Reference year for age calculation (default: BASE_YEAR for deterministic output)
-    
-    Returns:
-        Birthday string in YYYY-MM-DD format
-    """
-    if reference_year is None:
-        reference_year = BASE_YEAR
-    birth_year = reference_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
 def _validate_vn_profile(profile: Dict[str, Any]) -> bool:
     """
@@ -267,6 +262,9 @@ def generate_vn_profile(seed: Optional[int] = None, include_postal_code: bool = 
     """
     rng = random.Random(seed)
 
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
+
     max_attempts = 10
     for _ in range(max_attempts):
         province = rng.choice(list(VN_ADMIN.keys()))
@@ -287,7 +285,7 @@ def generate_vn_profile(seed: Optional[int] = None, include_postal_code: bool = 
         full_name = _generate_vn_name(rng, gender)
 
         phone = _generate_vn_phone(rng)
-        birthday = _generate_vn_dob(rng, 25, 65, reference_year=reference_year)
+        birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
         street_number = rng.randint(1, 999)
         # Common VN style: "Số <n> <Đường/Phố> <name>"
@@ -329,7 +327,7 @@ def generate_vn_profile(seed: Optional[int] = None, include_postal_code: bool = 
         "city": district,
         "state_or_region": province,
         "gender": "male",
-        "birthday": _generate_vn_dob(rng, 25, 65, reference_year=reference_year),
+        "birthday": _generate_dob(rng, min_age=25, max_age=65, reference_date=today),
         "phone": _generate_vn_phone(rng),
         "street_address": f"Số {rng.randint(1, 999)}, Đường {street_token}",
         "postal_code": postal_code,

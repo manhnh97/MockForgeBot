@@ -10,7 +10,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Canada administrative hierarchy (Province -> City -> Streets with specific postal codes)
@@ -149,11 +149,7 @@ def _generate_ca_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_ca_dob(rng: random.Random, today: date, min_age: int = 25, max_age: int = 65) -> str:
-    birth_year = today.year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+
 
 
 def _validate_ca_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
@@ -306,16 +302,16 @@ def _validate_ca_profile(profile: Dict[str, Any], today: Optional[date] = None) 
     return True
 
 
-def generate_ca_profile(seed: Optional[int] = None, today: Optional[date] = None) -> Dict[str, Any]:
+def generate_ca_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
     - Same seed => same output 100%
     - No seed => random but still always passes validation
     """
     rng = random.Random(seed)
-    
-    if today is None:
-        today = CA_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
+
+    # Deterministic today anchor for seeded runs (so age validation won't drift)
+    today = get_deterministic_today(seed)
 
     province = rng.choice(list(CA_ADMIN.keys()))
     province_data = CA_ADMIN[province]
@@ -330,7 +326,7 @@ def generate_ca_profile(seed: Optional[int] = None, today: Optional[date] = None
     full_name = _generate_ca_name(rng, gender)
 
     phone = _generate_ca_phone(rng, province)
-    birthday = _generate_ca_dob(rng, today, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     street_number = rng.randint(1, 9999)
     street_address = f"{street_number} {street_name}"

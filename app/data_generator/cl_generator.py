@@ -12,7 +12,7 @@ import unicodedata
 from datetime import date, datetime
 from typing import Dict, Any, Optional
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Smart quotes/apostrophes to normalize to ASCII
@@ -186,12 +186,7 @@ def _generate_cl_phone(rng: random.Random, synthetic_mode: bool = True) -> str:
     return f"+56{subscriber}"
 
 
-def _generate_cl_dob(rng: random.Random, today: date, min_age: int = 25, max_age: int = 65) -> str:
-    """Generate date of birth in YYYY-MM-DD format."""
-    birth_year = today.year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+
 
 
 def _postcode_in_region_range(region_data: Dict[str, Any], postcode: int) -> bool:
@@ -351,9 +346,9 @@ def generate_cl_profile(seed: Optional[int] = None, synthetic_mode: bool = True,
     - No seed => random but still always passes validation
     """
     rng = random.Random(seed)
-    
-    if today is None:
-        today = CL_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
+
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
 
     region = rng.choice(list(CL_ADMIN.keys()))
     region_data = CL_ADMIN[region]
@@ -367,7 +362,7 @@ def generate_cl_profile(seed: Optional[int] = None, synthetic_mode: bool = True,
     full_name = _generate_cl_name(rng, gender)
 
     phone = _generate_cl_phone(rng, synthetic_mode=synthetic_mode)
-    birthday = _generate_cl_dob(rng, today, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     if synthetic_mode:
         unit = f"No. {rng.randint(1, 99)}, Test Area"

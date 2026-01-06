@@ -15,7 +15,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # --- SYNTHETIC ADMIN DATA (Region -> City -> Streets with exact postcodes) ---
@@ -99,12 +99,6 @@ def _generate_nz_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_nz_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
 
 def _extract_street_name_from_address(street_address: str) -> Optional[str]:
@@ -285,6 +279,9 @@ def generate_nz_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     rng = random.Random(seed)
 
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
+
     region = rng.choice(list(NZ_ADMIN.keys()))
     region_data = NZ_ADMIN[region]
 
@@ -298,7 +295,7 @@ def generate_nz_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     full_name = _generate_nz_name(rng, gender)
 
     phone = _generate_nz_phone(rng)
-    birthday = _generate_nz_dob(rng, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     street_number = rng.randint(1, 999)
     # Number-first format (matches validator)

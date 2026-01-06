@@ -1,7 +1,7 @@
 import random
 from typing import Dict, Any, Optional, Tuple
 from datetime import date
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 # SAFE synthetic admin map (Dutch-shaped, but not real places/streets)
 NL_ADMIN: Dict[str, Dict[str, Any]] = {
@@ -65,14 +65,7 @@ def _generate_nl_name(rng: random.Random, gender: str) -> str:
     last = rng.choice(NL_NAMES["last"])
     return f"{first} {last}"
 
-def _generate_nl_dob(
-    rng: random.Random,
-    today: date,
-    min_age: int = 25,
-    max_age: int = 65
-) -> str:
-    birth_year = today.year - rng.randint(min_age, max_age)
-    return f"{birth_year}-{rng.randint(1,12):02d}-{rng.randint(1,28):02d}"
+
 
 def _extract_street_name_and_number(street_address: str) -> Tuple[str, str]:
     # Enforce "StreetName <number>" exactly for stability
@@ -208,7 +201,7 @@ def generate_nl_profile(seed: Optional[int] = None, today: Optional[date] = None
     full_name = _generate_nl_name(rng, gender)
 
     phone = _generate_nl_phone(rng)
-    birthday = _generate_nl_dob(rng, today=today)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     street_number = rng.randint(1, 200)
     street_address = f"{street_name} {street_number}"

@@ -17,7 +17,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Yemen administrative hierarchy (Governorate -> District -> City/Area -> Street/Landmark)
@@ -158,12 +158,7 @@ def _generate_ye_name(rng: random.Random, gender: str) -> str:
     return f"{first} {father} {grandfather} {tribe}"
 
 
-def _generate_ye_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+
 
 
 def _validate_ye_profile(profile: Dict[str, Any]) -> bool:
@@ -211,14 +206,11 @@ def _validate_ye_profile(profile: Dict[str, Any]) -> bool:
         return False
     
     # Rule 4: City exists in governorate
+    # Note: City is the district name in YE_ADMIN structure
     city = str(profile.get("city", "")).strip()
     governorate_data = YE_ADMIN[governorate]
-    city_found = False
-    for district_data in governorate_data["districts"].values():
-        if city in district_data:
-            city_found = True
-            break
-    if not city_found:
+    # Check if city (district name) exists as a key in districts
+    if city not in governorate_data["districts"]:
         return False
     
     # Rule 5: Postal Code - Optional/nullable (Yemen has NO working national postal code system)
@@ -245,8 +237,8 @@ def _validate_ye_profile(profile: Dict[str, Any]) -> bool:
         return False
     
     # Basic format check: must contain some letters and be reasonable length
-    # Allow Arabic script, Latin letters, numbers, spaces, commas, etc.
-    if not re.match(r'^[A-Za-z\u0600-\u06FF0-9\s/.,-]{3,200}$', street_address):
+    # Allow Arabic script, Latin letters, numbers, spaces, commas, apostrophes, etc.
+    if not re.match(r'^[A-Za-z\u0600-\u06FF0-9\s/.,\'-]{3,200}$', street_address):
         return False
     
     # Rule 7: Phone - Must be +9677XXXXXXXX (8 digits after +967)
@@ -322,6 +314,9 @@ def generate_ye_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     rng = random.Random(seed)
 
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
+
     governorate = rng.choice(list(YE_ADMIN.keys()))
     governorate_data = YE_ADMIN[governorate]
 
@@ -334,7 +329,7 @@ def generate_ye_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     full_name = _generate_ye_name(rng, gender)
 
     phone = _generate_ye_phone(rng)
-    birthday = _generate_ye_dob(rng, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
     
     # Postal code: Optional/nullable (Yemen has NO working national postal code system)
     # 80% chance of empty, 20% chance of placeholder

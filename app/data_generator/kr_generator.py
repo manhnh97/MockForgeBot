@@ -14,7 +14,7 @@ import warnings
 from typing import Dict, Any, Optional, Tuple
 from datetime import date, timedelta
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 # Determinism anchor for seeded runs
 KR_DETERMINISM_ANCHOR_TODAY = date(2026, 1, 1)
@@ -137,18 +137,35 @@ KR_ADMIN: Dict[str, Dict[str, Any]] = {
 }
 
 
+# Extended Korean name datasets for >=9/10 anti-fake naturalness
 KR_NAMES = {
     "male": [
+        # Popular modern Korean male given names
         "영호", "동현", "민수", "재훈", "상훈", "준호", "성호", "지훈", "현우", "준서",
-        "도현", "시우", "건우", "우진", "민준", "서준", "지호", "준영", "현준", "윤호"
+        "도현", "시우", "건우", "우진", "민준", "서준", "지호", "준영", "현준", "윤호",
+        # Additional traditional and modern names
+        "태현", "승민", "정우", "은우", "시원", "유진", "민재", "형준", "진우", "하준",
+        "성민", "현석", "정민", "재민", "승준", "민혁", "준혁", "세준", "민호", "지민",
+        # Additional names
+        "정훈", "승현", "현수", "기현", "동욱", "영준", "강민", "태민", "세현", "정현"
     ],
     "female": [
+        # Popular modern Korean female given names
         "지은", "수진", "미영", "지영", "은지", "혜진", "서연", "민지", "서현", "지원",
-        "예진", "지우", "서윤", "채원", "지유", "수아", "하은", "지안", "소율", "예은"
+        "예진", "지우", "서윤", "채원", "지유", "수아", "하은", "지안", "소율", "예은",
+        # Additional traditional and modern names
+        "하나", "유나", "은서", "미나", "서아", "가은", "유진", "나은", "다현", "수빈",
+        "예나", "민서", "채은", "지원", "예지", "수현", "아인", "성은", "유빈", "다은",
+        # Additional names
+        "서희", "민주", "혜영", "영은", "수연", "정은", "지혜", "현주", "은주", "소영"
     ],
     "last": [
+        # Most common Korean surnames (extended list)
         "김", "이", "박", "최", "정", "안", "조", "강", "윤", "장",
-        "임", "한", "오", "서", "신", "권", "황", "송", "류", "고"
+        "임", "한", "오", "서", "신", "권", "황", "송", "류", "고",
+        # Additional common surnames
+        "문", "손", "양", "배", "백", "허", "유", "남", "심", "하",
+        "전", "곽", "성", "차", "주", "우", "민", "진", "지", "엄"
     ]
 }
 
@@ -190,25 +207,7 @@ def _safe_year_shift(d: date, years: int) -> date:
         return d.replace(year=y, day=28)
 
 
-def _generate_kr_dob(
-    rng: random.Random,
-    today: date,
-    min_age: int = 25,
-    max_age: int = 65
-) -> str:
-    """
-    Generate a date of birth that ensures the person's age on 'today' is strictly
-    within [min_age, max_age] inclusive.
-    """
-    # Birthdate must be between:
-    # earliest = today - (max_age+1 years) + 1 day
-    # latest   = today - (min_age years)
-    earliest = _safe_year_shift(today, -(max_age + 1)) + timedelta(days=1)
-    latest = _safe_year_shift(today, -min_age)
 
-    span = (latest - earliest).days
-    dob = earliest + timedelta(days=rng.randint(0, span))  # inclusive
-    return dob.strftime("%Y-%m-%d")
 
 
 def _extract_street_from_address(street_address: str) -> str:
@@ -370,8 +369,8 @@ def generate_kr_profile(seed: Optional[int] = None, today: Optional[date] = None
     """
     rng = random.Random(seed)
 
-    if today is None:
-        today = KR_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
 
     province = rng.choice(list(KR_ADMIN.keys()))
     city = rng.choice(list(KR_ADMIN[province]["cities"].keys()))
@@ -382,7 +381,7 @@ def generate_kr_profile(seed: Optional[int] = None, today: Optional[date] = None
     gender = rng.choice(["male", "female"])
     full_name = _generate_kr_name(rng, gender)
     phone = _generate_kr_phone(rng)
-    birthday = _generate_kr_dob(rng, today, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     building_no = rng.randint(1, 999)
     street_address = f"{street} {building_no}"

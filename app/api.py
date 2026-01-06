@@ -26,6 +26,7 @@ from data_generator import (
     generate_cvv,
     get_bin_info_cached
 )
+from db import fetch_bin_info, store_bin_info, delete_bin_info
 from identity_tracker import tracker
 from iban_service import IBANGenerationError, generate_iban
 from utils.country import (
@@ -121,11 +122,35 @@ class BinInfoResponse(BaseModel):
     bin: str
     type: str
     network: str
-    level: str
     bank: str
     country: str
     country_code: str
     flag_emoji: str
+    updated_at: Optional[datetime] = None
+
+
+class BinDeleteResponse(BaseModel):
+    """Response model for BIN deletion."""
+    success: bool
+    bin: str
+    deleted: bool
+
+
+class BinUpsertRequest(BaseModel):
+    """Payload for creating or updating BIN information."""
+    type: str = Field("", description="Card type, e.g., CREDIT or DEBIT")
+    network: str = Field("", description="Card network, e.g., VISA, MASTERCARD")
+    bank: str = Field("", description="Bank name")
+    country: str = Field("", description="Country name")
+    country_code: str = Field("", description="ISO 3166-1 alpha-2 code")
+
+    @field_validator("country_code")
+    @classmethod
+    def validate_country_code(cls, v: str) -> str:
+        v = v.upper().strip()
+        if len(v) != 2 or not v.isalpha():
+            raise ValueError("country_code must be exactly 2 letters")
+        return v
 
 
 class IbanRequest(BaseModel):
@@ -186,6 +211,18 @@ def is_credit_card_pattern(text: str) -> bool:
 def is_bin_only(text: str) -> bool:
     """Check if input is just a BIN (digits only, 6-15 digits)."""
     return text.isdigit() and BIN_LENGTH <= len(text) <= MAX_BIN_LENGTH
+
+
+def _extract_bin_prefix_from_pattern(bin_pattern: str) -> str:
+    """
+    Extract and normalize a BIN prefix (first 6 digits) from a BIN pattern.
+    Strips 'x'/'X' and pads with zeros if needed.
+    """
+    digits = bin_pattern.replace("x", "").replace("X", "")
+    bin_prefix = digits[:BIN_LENGTH]
+    if len(bin_prefix) < BIN_LENGTH:
+        bin_prefix = bin_prefix.ljust(BIN_LENGTH, "0")
+    return bin_prefix
 
 
 # API Endpoints
@@ -331,11 +368,8 @@ async def generate_credit_cards(request: GenCardRequest):
                     
                     cards = generate_credit_card_number(bin_pattern, request.quantity)
                     all_cards.extend(cards)
-                    
-                    bin_prefix = bin_pattern.replace('x', '').replace('X', '')[:BIN_LENGTH]
-                    if len(bin_prefix) < BIN_LENGTH:
-                        bin_prefix = bin_prefix.ljust(BIN_LENGTH, '0')
-                    
+
+                    bin_prefix = _extract_bin_prefix_from_pattern(bin_pattern)
                     bins_for_this = [card[:BIN_LENGTH] for card in cards]
                     all_bins.extend(bins_for_this)
                     valid_bins.append(bin_prefix)
@@ -405,9 +439,7 @@ async def generate_credit_cards(request: GenCardRequest):
             cvv_pattern = "xxx"
         
         # Extract BIN prefix
-        bin_prefix = bin_pattern.replace('x', '').replace('X', '')[:BIN_LENGTH]
-        if len(bin_prefix) < BIN_LENGTH:
-            bin_prefix = bin_prefix.ljust(BIN_LENGTH, '0')
+        bin_prefix = _extract_bin_prefix_from_pattern(bin_pattern)
         
         # Generate cards
         cards = generate_credit_card_number(bin_pattern, request.quantity)
@@ -482,29 +514,102 @@ async def get_bin_info_endpoint(bin_code: str = Path(..., description="6-digit B
                 detail=f"BIN must be exactly 6 digits. Received: {bin_input}"
             )
         
-        # Get BIN info (with caching and normalization handled by shared function)
-        bin_info = get_bin_info_cached(bin_input)
+        # Prefer database lookup; fall back to in-memory data
+        bin_info = fetch_bin_info(bin_input)
+        if bin_info is None:
+            bin_info = get_bin_info_cached(bin_input)
+        if bin_info is None:
+            raise HTTPException(status_code=404, detail="BIN not found")
         
         flag_emoji = get_country_flag_emoji(bin_info['country_code'])
-        
         
         return BinInfoResponse(
             success=True,
             bin=bin_input,
             type=bin_info['type'],
             network=bin_info['network'],
-            level=bin_info['level'],
             bank=bin_info['bank'],
             country=bin_info['country'],
             country_code=bin_info['country_code'],
-            flag_emoji=flag_emoji
+            flag_emoji=flag_emoji,
+            updated_at=bin_info.get("updated_at")
         )
-    
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error looking up BIN: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to look up BIN: {str(e)}")
+
+
+@app.put("/api/v1/bin/{bin_code}", response_model=BinInfoResponse, tags=["BIN"])
+async def upsert_bin_info(bin_code: str, payload: BinUpsertRequest):
+    """
+    Create or update BIN info in the database.
+    """
+    try:
+        bin_input = bin_code.strip()
+        if not bin_input.isdigit() or len(bin_input) != BIN_LENGTH:
+            raise HTTPException(
+                status_code=400,
+                detail=f"BIN must be exactly 6 digits. Received: {bin_input}"
+            )
+
+        info = payload.model_dump()
+        if not store_bin_info(bin_input, info):
+            raise HTTPException(status_code=500, detail="Failed to store BIN info")
+
+        # Read back the stored record
+        stored = fetch_bin_info(bin_input)
+        if stored is None:
+            # Should not happen, but handle gracefully
+            stored = get_bin_info_cached(bin_input)
+
+        if stored is None:
+            raise HTTPException(status_code=500, detail="Stored BIN not retrievable")
+
+        flag_emoji = get_country_flag_emoji(stored['country_code'])
+        return BinInfoResponse(
+            success=True,
+            bin=bin_input,
+            type=stored['type'],
+            network=stored['network'],
+            bank=stored['bank'],
+            country=stored['country'],
+            country_code=stored['country_code'],
+            flag_emoji=flag_emoji,
+            updated_at=stored.get("updated_at")
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error upserting BIN: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to upsert BIN: {str(e)}")
+
+
+@app.delete("/api/v1/bin/{bin_code}", response_model=BinDeleteResponse, tags=["BIN"])
+async def delete_bin(bin_code: str):
+    """
+    Delete BIN info from the database.
+    """
+    try:
+        bin_input = bin_code.strip()
+        if not bin_input.isdigit() or len(bin_input) != BIN_LENGTH:
+            raise HTTPException(
+                status_code=400,
+                detail=f"BIN must be exactly 6 digits. Received: {bin_input}"
+            )
+
+        deleted = delete_bin_info(bin_input)
+        if not deleted:
+            # Treat as not found
+            raise HTTPException(status_code=404, detail="BIN not found or not deleted")
+
+        return BinDeleteResponse(success=True, bin=bin_input, deleted=True)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error deleting BIN: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to delete BIN: {str(e)}")
 
 
 @app.post("/api/v1/iban", response_model=IbanResponse, tags=["IBAN"])
@@ -670,11 +775,18 @@ async def get_menu():
                 }
             },
             "bin": {
-                "method": "GET",
-                "path": "/api/v1/bin/{bin_code}",
-                "description": "Look up BIN information",
+                "methods": ["GET", "PUT", "DELETE"],
+                "paths": ["/api/v1/bin/{bin_code}"],
+                "description": "CRUD for BIN information",
                 "path_params": {
                     "bin_code": "string (required, 6-digit BIN)"
+                },
+                "request_body_put": {
+                    "type": "string",
+                    "network": "string",
+                    "bank": "string",
+                    "country": "string",
+                    "country_code": "string (ISO 3166-1 alpha-2)"
                 }
             },
             "iban": {

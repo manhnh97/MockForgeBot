@@ -19,7 +19,7 @@ import warnings
 from typing import Dict, Any, Optional, Tuple
 from datetime import date, datetime
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Albania administrative hierarchy (County -> Municipality -> City/Town)
@@ -170,11 +170,6 @@ AL_NAMES = {
 # - Missing +355 prefix
 # - Using landline for OTP - WRONG
 
-# Base year for deterministic date generation (fixed to avoid time-dependent output)
-# Same seed will produce same DOB regardless of when code runs
-BASE_YEAR = 2024
-
-
 def _generate_al_phone(rng: random.Random) -> str:
     """
     Generate Albania phone number: +3556XXXXXXXX (9 digits after +355).
@@ -203,27 +198,6 @@ def _generate_al_name(rng: random.Random, gender: str) -> str:
     return f"{first} {middle} {last}"
 
 
-def _generate_al_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, reference_year: Optional[int] = None) -> str:
-    """
-    Generate Albania date of birth.
-    
-    Args:
-        rng: Random instance for deterministic generation
-        min_age: Minimum age (default: 25)
-        max_age: Maximum age (default: 65)
-        reference_year: Reference year for age calculation (default: BASE_YEAR for deterministic output)
-    
-    Returns:
-        Birthday string in YYYY-MM-DD format
-    """
-    if reference_year is None:
-        reference_year = BASE_YEAR
-    birth_year = reference_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
-
-
 def _generate_al_personal_number(rng: random.Random, dob: str) -> str:
     """
     Generate Albanian Personal Number - 10 digits, encodes DOB (YYMMDDXXXX).
@@ -242,7 +216,7 @@ def _generate_al_personal_number(rng: random.Random, dob: str) -> str:
     return f"{year_short}{month}{day}{sequence}"
 
 
-def _validate_al_profile(profile: Dict[str, Any]) -> bool:
+def _validate_al_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for AL profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -356,9 +330,9 @@ def _validate_al_profile(profile: Dict[str, Any]) -> bool:
             return False
 
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
-        age = today.year - birth_date.year - (
-            (today.month, today.day) < (birth_date.month, birth_date.day)
+        _today = today or date.today()
+        age = _today.year - birth_date.year - (
+            (_today.month, _today.day) < (birth_date.month, birth_date.day)
         )
 
         if age < 18 or age > 100:
@@ -368,7 +342,7 @@ def _validate_al_profile(profile: Dict[str, Any]) -> bool:
             if not (birth_date.year % 4 == 0 and (birth_date.year % 100 != 0 or birth_date.year % 400 == 0)):
                 return False
 
-        if birth_date > today:
+        if birth_date > _today:
             return False
     except (ValueError, TypeError):
         return False
@@ -515,22 +489,20 @@ if _VALIDATE_ON_IMPORT:
         )
 
 
-def generate_al_profile(seed: Optional[int] = None, reference_year: Optional[int] = None) -> Dict[str, Any]:
+def generate_al_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
-    - Same seed + reference_year => same output 100%
+    - Same seed => same output 100%
     - No seed => random but still always passes validation
-    
-    Args:
-        seed: Random seed for deterministic generation
-        reference_year: Reference year for age calculation (default: BASE_YEAR=2024 for deterministic output).
-                       When None, uses BASE_YEAR to ensure same seed produces same DOB regardless of when code runs.
     
     Returns:
         Dict containing AL profile with all required fields (country, name, city, municipality, county, gender,
         birthday, phone, street_address, postal_code). May include optional national_id.
     """
     rng = random.Random(seed)
+
+    # Deterministic today anchor for seeded runs (so age validation won't drift)
+    today = get_deterministic_today(seed)
 
     county = rng.choice(list(AL_ADMIN.keys()))
     county_data = AL_ADMIN[county]
@@ -543,7 +515,7 @@ def generate_al_profile(seed: Optional[int] = None, reference_year: Optional[int
     area = rng.choice(city_data["areas"])
 
     gender = rng.choice(["male", "female"])
-    birthday = _generate_al_dob(rng, 25, 65, reference_year=reference_year)
+    birthday = _generate_dob(rng, min_age=18, max_age=65, reference_date=today)
     full_name = _generate_al_name(rng, gender)
 
     phone = _generate_al_phone(rng)
@@ -598,7 +570,7 @@ def generate_al_profile(seed: Optional[int] = None, reference_year: Optional[int
     if rng.random() < 0.4:
         profile["national_id"] = _generate_al_personal_number(rng, birthday)
 
-    if not _validate_al_profile(profile):
+    if not _validate_al_profile(profile, today=today):
         raise RuntimeError("AL profile generation failed validation unexpectedly.")
 
     return profile

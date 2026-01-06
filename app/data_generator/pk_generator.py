@@ -18,7 +18,7 @@ import re
 from datetime import date, timedelta
 from typing import Dict, Any, Optional
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 # Determinism anchor for seeded runs
 PK_DETERMINISM_ANCHOR_TODAY = date(2026, 1, 1)
@@ -182,38 +182,19 @@ def _safe_year_shift(d: date, years: int) -> date:
         return d.replace(year=y, day=28)
 
 
-def _generate_pk_dob(
-    rng: random.Random,
-    today: date,
-    min_age: int = 25,
-    max_age: int = 65,
-) -> str:
-    """
-    Generate a date of birth that ensures the person's age on 'today' is strictly
-    within [min_age, max_age] inclusive.
-    """
-    # Birthdate must be between:
-    # earliest = today - (max_age+1 years) + 1 day  (age <= max_age)
-    # latest   = today - min_age years              (age >= min_age)
-    earliest = _safe_year_shift(today, -(max_age + 1)) + timedelta(days=1)
-    latest = _safe_year_shift(today, -min_age)
-
-    span = (latest - earliest).days
-    dob = earliest + timedelta(days=rng.randint(0, span))  # inclusive
-    return dob.strftime("%Y-%m-%d")
-
-
 def _generate_pk_cnic(rng: random.Random) -> str:
-    """Generate Pakistan CNIC (Computerized National Identity Card): 13 digits"""
-    # Format: XXXXX-XXXXXXX-X (with dashes) or 13 digits (without dashes)
+    """
+    Generate Pakistan CNIC (Computerized National Identity Card) number.
+    Format: XXXXX-XXXXXXX-X (13 digits with dashes) or 13 digits without dashes.
+    Example: 12345-1234567-1 or 1234512345671
+    """
     # Generate 13 digits
-    digits = "".join(str(rng.randint(0, 9)) for _ in range(13))
+    first_part = "".join(str(rng.randint(0, 9)) for _ in range(5))
+    second_part = "".join(str(rng.randint(0, 9)) for _ in range(7))
+    check_digit = str(rng.randint(0, 9))
     
-    # 50% chance of with dashes, 50% without
-    if rng.random() < 0.5:
-        return f"{digits[:5]}-{digits[5:12]}-{digits[12]}"
-    else:
-        return digits
+    # Return with dashes (standard format)
+    return f"{first_part}-{second_part}-{check_digit}"
 
 
 def _validate_pk_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
@@ -243,9 +224,6 @@ def _validate_pk_profile(profile: Dict[str, Any], today: Optional[date] = None) 
         today: Reference date for birthday validation (default: date.today())
     """
     from datetime import datetime
-    
-    if today is None:
-        today = date.today()
     # Rule 1: Full Name - Latin letters + spaces, 2-80 characters
     # IMPORTANT: Very flexible - 1-4 words allowed, no last name required
     full_name = str(profile.get("full_name", "")).strip()
@@ -390,9 +368,9 @@ def generate_pk_profile(seed: Optional[int] = None, today: Optional[date] = None
         today: Reference date for DOB calculation (default: anchor date if seeded, else date.today())
     """
     rng = random.Random(seed)
-    
-    if today is None:
-        today = PK_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
+
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
 
     province = rng.choice(list(PK_ADMIN.keys()))
     province_data = PK_ADMIN[province]
@@ -407,7 +385,7 @@ def generate_pk_profile(seed: Optional[int] = None, today: Optional[date] = None
     full_name = _generate_pk_name(rng, gender)
 
     phone = _generate_pk_phone(rng)
-    birthday = _generate_pk_dob(rng, today, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
     
     # Generate CNIC (optional, 50% chance)
     cnic = _generate_pk_cnic(rng) if rng.random() < 0.5 else ""

@@ -10,7 +10,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Thailand administrative hierarchy (Province -> City -> Streets with specific postal codes)
@@ -100,16 +100,7 @@ def _generate_th_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_th_dob(
-    rng: random.Random,
-    today: date,
-    min_age: int = 25,
-    max_age: int = 65
-) -> str:
-    birth_year = today.year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+
 
 
 def _postcode_in_province_range(province_data: Dict[str, Any], postcode: int) -> bool:
@@ -222,8 +213,8 @@ def generate_th_profile(seed: Optional[int] = None, today: Optional[date] = None
     """
     rng = random.Random(seed)
 
-    if today is None:
-        today = TH_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
 
     province = rng.choice(list(TH_ADMIN.keys()))
     province_data = TH_ADMIN[province]
@@ -238,7 +229,7 @@ def generate_th_profile(seed: Optional[int] = None, today: Optional[date] = None
     full_name = _generate_th_name(rng, gender)
 
     phone = _generate_th_phone(rng)
-    birthday = _generate_th_dob(rng, today, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     street_number = rng.randint(1, 999)
     street_address = f"{street_number} {street_name}"

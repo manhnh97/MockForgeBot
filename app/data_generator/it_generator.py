@@ -10,7 +10,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date, timedelta
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Italy administrative hierarchy (Regione -> Città -> Streets with specific CAP)
@@ -65,22 +65,39 @@ IT_ADMIN: Dict[str, Dict[str, Any]] = {
     },
 }
 
-# Italian names dataset
+# Italian names dataset - Extended for >=9/10 anti-fake naturalness
 IT_NAMES = {
     "male": [
+        # Popular modern Italian male names
         "Francesco", "Alessandro", "Lorenzo", "Leonardo", "Mattia", "Andrea",
         "Gabriele", "Tommaso", "Riccardo", "Edoardo", "Giuseppe", "Antonio",
         "Marco", "Giovanni", "Luca", "Matteo", "Davide", "Simone", "Federico", "Diego",
+        # Traditional Italian names
+        "Mario", "Paolo", "Roberto", "Pietro", "Stefano", "Carlo", "Alberto", "Massimo",
+        "Gianluca", "Filippo", "Nicola", "Claudio", "Emanuele", "Fabio", "Giorgio", "Enrico",
+        # Additional names
+        "Michele", "Vincenzo", "Salvatore", "Domenico", "Bruno", "Luigi", "Franco", "Sergio"
     ],
     "female": [
+        # Popular modern Italian female names
         "Sofia", "Giulia", "Aurora", "Alice", "Ginevra", "Emma", "Giorgia",
         "Greta", "Beatrice", "Anna", "Francesca", "Chiara", "Sara", "Martina",
         "Elena", "Valentina", "Noemi", "Alessia", "Elisa", "Vittoria",
+        # Traditional Italian names
+        "Maria", "Paola", "Roberta", "Giovanna", "Lucia", "Rosa", "Angela", "Teresa",
+        "Patrizia", "Monica", "Simona", "Federica", "Silvia", "Barbara", "Cristina", "Laura",
+        # Additional names
+        "Claudia", "Daniela", "Elisabetta", "Arianna", "Camilla", "Nicole", "Serena", "Veronica"
     ],
     "last": [
+        # Most common Italian surnames
         "Rossi", "Russo", "Ferrari", "Esposito", "Bianchi", "Romano", "Colombo",
         "Ricci", "Marino", "Greco", "Bruno", "Gallo", "Conti", "De Luca",
         "Costa", "Fontana", "Caruso", "Mancini", "Rizzo", "Lombardi",
+        # Additional common surnames
+        "Moretti", "Barbieri", "Marchetti", "Leone", "Valentini", "Fabbri", "Rinaldi", "Santoro",
+        "Serra", "Pellegrini", "Villa", "Rizzi", "Martini", "Benedetti", "Giordano", "De Santis",
+        "Testa", "Riva", "Palumbo", "Parisi", "Gatti", "Orlando", "Vitale", "Ferraro"
     ],
 }
 
@@ -110,14 +127,7 @@ def _safe_year_shift(d: date, years: int) -> date:
         return d.replace(year=y, day=28)  # Feb 29 -> Feb 28
 
 
-def _generate_it_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, today: Optional[date] = None) -> str:
-    """Generate DOB ensuring age is strictly in [min_age, max_age] range."""
-    today = today or date.today()
-    earliest = _safe_year_shift(today, -(max_age + 1)) + timedelta(days=1)
-    latest = _safe_year_shift(today, -min_age)
-    span = (latest - earliest).days
-    dob = earliest + timedelta(days=rng.randint(0, span))  # inclusive
-    return dob.strftime("%Y-%m-%d")
+
 
 
 def _validate_it_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
@@ -261,6 +271,9 @@ def generate_it_profile(seed: Optional[int] = None, today: Optional[date] = None
     """
     rng = random.Random(seed)
 
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
+
     region = rng.choice(list(IT_ADMIN.keys()))
     region_data = IT_ADMIN[region]
 
@@ -274,7 +287,7 @@ def generate_it_profile(seed: Optional[int] = None, today: Optional[date] = None
     full_name = _generate_it_name(rng, gender)
 
     phone = _generate_it_phone(rng)
-    birthday = _generate_it_dob(rng, 25, 65, today=today)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     street_number = rng.randint(1, 200)
     street_address = f"{street_name} {street_number}"

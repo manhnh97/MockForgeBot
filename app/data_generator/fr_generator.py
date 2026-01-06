@@ -10,7 +10,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # France administrative hierarchy (Région -> Ville -> Streets with specific CP)
@@ -154,22 +154,39 @@ for _r, _rd in FR_ADMIN.items():
     _recompute_region_ranges(_rd)
 
 
-# French names dataset
+# French names dataset - Extended for >=9/10 anti-fake naturalness
 FR_NAMES = {
     "male": [
+        # Popular modern French male names
         "Jean", "Pierre", "Louis", "Thomas", "Nicolas", "Hugo", "Antoine",
         "Lucas", "Léo", "Gabriel", "Raphaël", "Arthur", "Paul", "Jules",
         "Alexandre", "Maxime", "Étienne", "François", "Michel", "Philippe",
+        # Traditional French names
+        "Jacques", "Henri", "Marc", "Bernard", "André", "René", "Alain", "Claude",
+        "Yves", "Christophe", "Pascal", "Didier", "Laurent", "Olivier", "Thierry", "Gérard",
+        # Additional modern names
+        "Nathan", "Enzo", "Adam", "Mathis", "Noah", "Louis", "Théo", "Victor"
     ],
     "female": [
+        # Popular modern French female names
         "Marie", "Camille", "Sophie", "Julie", "Emma", "Chloé", "Manon",
         "Léa", "Lola", "Inès", "Louise", "Alice", "Amélie", "Élise",
         "Clara", "Léna", "Zoé", "Sarah", "Anaïs", "Laura",
+        # Traditional French names
+        "Catherine", "Monique", "Françoise", "Anne", "Claire", "Marguerite", "Isabelle", "Nathalie",
+        "Christine", "Martine", "Nicole", "Jacqueline", "Hélène", "Jeanne", "Brigitte", "Sylvie",
+        # Additional modern names
+        "Jade", "Charlotte", "Luna", "Rose", "Juliette", "Léonie", "Lina", "Victoire"
     ],
     "last": [
+        # Most common French surnames
         "Martin", "Bernard", "Dubois", "Thomas", "Robert", "Richard", "Petit",
         "Durand", "Leroy", "Moreau", "Simon", "Laurent", "Lefebvre", "Michel",
         "Garcia", "David", "Bertrand", "Roux", "Vincent", "Fournier",
+        # Additional common surnames
+        "Morel", "Girard", "André", "Mercier", "Dupont", "Lambert", "Bonnet", "François",
+        "Martinez", "Légrand", "Garnier", "Faure", "Rousseau", "Blanc", "Guérin", "Muller",
+        "Henry", "Roussel", "Nicolas", "Perrin", "Morin", "Mathieu", "Clément", "Gauthier"
     ],
 }
 
@@ -192,16 +209,7 @@ def _generate_fr_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_fr_dob(
-    rng: random.Random,
-    today: date,
-    min_age: int = 25,
-    max_age: int = 65
-) -> str:
-    birth_year = today.year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+
 
 
 def _validate_fr_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
@@ -351,9 +359,10 @@ def generate_fr_profile(seed: Optional[int] = None, today: Optional[date] = None
     """
     rng = random.Random(seed)
 
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
+
     # Freeze 'today' for seeded determinism; keep real today for non-seeded randomness.
-    if today is None:
-        today = FR_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
 
     region = rng.choice(list(FR_ADMIN.keys()))
     region_data = FR_ADMIN[region]
@@ -368,7 +377,7 @@ def generate_fr_profile(seed: Optional[int] = None, today: Optional[date] = None
     full_name = _generate_fr_name(rng, gender)
 
     phone = _generate_fr_phone(rng)
-    birthday = _generate_fr_dob(rng, today, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     number = rng.randint(1, 220)
     street_address = f"{number} {street_name}"

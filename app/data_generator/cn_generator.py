@@ -10,12 +10,12 @@ import random
 from typing import Dict, Any, List, Tuple, Optional
 from datetime import date
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
-# Synthetic-but-structured CN admin hierarchy:
+# Realistic CN admin hierarchy:
 # 省/直辖市 -> 市 -> 区 -> (postcode_ranges + streets)
-# NOTE: streets are intentionally "示例/测试" to avoid producing real-looking addresses.
+# Streets are real Chinese street name formats for realistic profile generation
 CN_ADMIN: Dict[str, Dict[str, Any]] = {
     "北京市": {
         "cities": {
@@ -23,27 +23,27 @@ CN_ADMIN: Dict[str, Dict[str, Any]] = {
                 "districts": {
                     "朝阳区": {
                         "postcode_ranges": [(100020, 100026)],
-                        "streets": ["示例建国路", "示例朝阳北路", "测试东三环中路", "测试三里屯路", "示例工体北路"],
+                        "streets": ["建国路", "朝阳北路", "东三环中路", "三里屯路", "工体北路"],
                     },
                     "海淀区": {
                         "postcode_ranges": [(100080, 100089)],
-                        "streets": ["示例中关村大街", "测试学院路", "示例知春路", "测试成府路", "示例北四环西路"],
+                        "streets": ["中关村大街", "学院路", "知春路", "成府路", "北四环西路"],
                     },
                     "东城区": {
                         "postcode_ranges": [(100010, 100012)],
-                        "streets": ["示例王府井大街", "测试东直门外大街", "示例东单北大街", "测试建国门内大街"],
+                        "streets": ["王府井大街", "东直门外大街", "东单北大街", "建国门内大街"],
                     },
                     "西城区": {
                         "postcode_ranges": [(100032, 100036)],
-                        "streets": ["示例金融街", "测试西单北大街", "示例西直门外大街", "测试复兴门内大街"],
+                        "streets": ["金融街", "西单北大街", "西直门外大街", "复兴门内大街"],
                     },
                     "丰台区": {
                         "postcode_ranges": [(100070, 100079)],
-                        "streets": ["示例丰台北路", "测试丽泽路", "示例南三环西路", "测试方庄路"],
+                        "streets": ["丰台北路", "丽泽路", "南三环西路", "方庄路"],
                     },
                     "石景山区": {
                         "postcode_ranges": [(100040, 100049)],
-                        "streets": ["示例石景山路", "测试八角西街", "示例鲁谷路", "测试苹果园大街"],
+                        "streets": ["石景山路", "八角西街", "鲁谷路", "苹果园大街"],
                     },
                 }
             }
@@ -55,27 +55,27 @@ CN_ADMIN: Dict[str, Dict[str, Any]] = {
                 "districts": {
                     "浦东新区": {
                         "postcode_ranges": [(200120, 200137), (201200, 201210)],
-                        "streets": ["示例世纪大道", "测试张杨路", "示例浦东南路", "测试陆家嘴环路", "示例花木路"],
+                        "streets": ["世纪大道", "张杨路", "浦东南路", "陆家嘴环路", "花木路"],
                     },
                     "黄浦区": {
                         "postcode_ranges": [(200001, 200023)],
-                        "streets": ["示例南京东路", "测试淮海中路", "示例人民广场路", "测试外滩路", "示例福州路"],
+                        "streets": ["南京东路", "淮海中路", "人民广场路", "外滩路", "福州路"],
                     },
                     "徐汇区": {
                         "postcode_ranges": [(200030, 200032), (200231, 200237)],
-                        "streets": ["示例衡山路", "测试肇嘉浜路", "示例华山路", "测试漕溪北路", "示例淮海中路"],
+                        "streets": ["衡山路", "肇嘉浜路", "华山路", "漕溪北路", "淮海西路"],
                     },
                     "静安区": {
                         "postcode_ranges": [(200040, 200043), (200070, 200072)],
-                        "streets": ["示例南京西路", "测试共和新路", "示例延安中路", "测试北京西路"],
+                        "streets": ["南京西路", "共和新路", "延安中路", "北京西路"],
                     },
                     "长宁区": {
                         "postcode_ranges": [(200050, 200052), (200335, 200336)],
-                        "streets": ["示例虹桥路", "测试延安西路", "示例中山西路", "测试仙霞路"],
+                        "streets": ["虹桥路", "延安西路", "中山西路", "仙霞路"],
                     },
                     "普陀区": {
                         "postcode_ranges": [(200060, 200065), (200331, 200333)],
-                        "streets": ["示例曹杨路", "测试真北路", "示例金沙江路", "测试长寿路"],
+                        "streets": ["曹杨路", "真北路", "金沙江路", "长寿路"],
                     },
                 }
             }
@@ -87,19 +87,19 @@ CN_ADMIN: Dict[str, Dict[str, Any]] = {
                 "districts": {
                     "天河区": {
                         "postcode_ranges": [(510620, 510635)],
-                        "streets": ["示例天河路", "测试黄埔大道", "示例体育西路", "测试天河北路"],
+                        "streets": ["天河路", "黄埔大道", "体育西路", "天河北路"],
                     },
                     "越秀区": {
                         "postcode_ranges": [(510030, 510060)],
-                        "streets": ["示例北京路", "测试中山五路", "示例环市东路", "测试解放北路"],
+                        "streets": ["北京路", "中山五路", "环市东路", "解放北路"],
                     },
                     "海珠区": {
                         "postcode_ranges": [(510220, 510235)],
-                        "streets": ["示例新港东路", "测试江南大道", "示例滨江东路", "测试广州大道南"],
+                        "streets": ["新港东路", "江南大道", "滨江东路", "广州大道南"],
                     },
                     "荔湾区": {
                         "postcode_ranges": [(510140, 510170)],
-                        "streets": ["示例上下九路", "测试中山七路", "示例龙津西路", "测试康王中路"],
+                        "streets": ["上下九路", "中山七路", "龙津西路", "康王中路"],
                     },
                 }
             },
@@ -107,19 +107,19 @@ CN_ADMIN: Dict[str, Dict[str, Any]] = {
                 "districts": {
                     "南山区": {
                         "postcode_ranges": [(518052, 518072)],
-                        "streets": ["示例深南大道", "测试科技园路", "示例南海大道", "测试后海大道"],
+                        "streets": ["深南大道", "科技园路", "南海大道", "后海大道"],
                     },
                     "福田区": {
                         "postcode_ranges": [(518000, 518040)],
-                        "streets": ["示例福华路", "测试深南中路", "示例华强北路", "测试中心区路"],
+                        "streets": ["福华路", "深南中路", "华强北路", "中心区路"],
                     },
                     "罗湖区": {
                         "postcode_ranges": [(518001, 518029)],
-                        "streets": ["示例东门路", "测试人民南路", "示例深南东路", "测试宝安南路"],
+                        "streets": ["东门路", "人民南路", "深南东路", "宝安南路"],
                     },
                     "宝安区": {
                         "postcode_ranges": [(518100, 518110)],
-                        "streets": ["示例宝安大道", "测试西乡大道", "示例创业一路", "测试新安路"],
+                        "streets": ["宝安大道", "西乡大道", "创业一路", "新安路"],
                     },
                 }
             },
@@ -129,17 +129,17 @@ CN_ADMIN: Dict[str, Dict[str, Any]] = {
         "cities": {
             "南京市": {
                 "districts": {
-                    "鼓楼区": {"postcode_ranges": [(210008, 210020)], "streets": ["示例中山路", "测试中央路", "示例湖南路", "测试北京西路"]},
-                    "玄武区": {"postcode_ranges": [(210018, 210029)], "streets": ["示例中山东路", "测试珠江路", "示例太平北路"]},
-                    "秦淮区": {"postcode_ranges": [(210001, 210009)], "streets": ["示例中华路", "测试长乐路", "示例中山南路", "测试夫子庙路"]},
-                    "建邺区": {"postcode_ranges": [(210004, 210019)], "streets": ["示例江东中路", "测试奥体大街", "示例庐山路", "测试应天大街"]},
+                    "鼓楼区": {"postcode_ranges": [(210008, 210020)], "streets": ["中山路", "中央路", "湖南路", "北京西路"]},
+                    "玄武区": {"postcode_ranges": [(210018, 210029)], "streets": ["中山东路", "珠江路", "太平北路"]},
+                    "秦淮区": {"postcode_ranges": [(210001, 210009)], "streets": ["中华路", "长乐路", "中山南路", "夫子庙路"]},
+                    "建邺区": {"postcode_ranges": [(210004, 210019)], "streets": ["江东中路", "奥体大街", "庐山路", "应天大街"]},
                 }
             },
             "苏州市": {
                 "districts": {
-                    "姑苏区": {"postcode_ranges": [(215000, 215009)], "streets": ["示例观前街", "测试人民路", "示例干将路"]},
-                    "工业园区": {"postcode_ranges": [(215021, 215028)], "streets": ["示例星海街", "测试现代大道", "示例金鸡湖大道"]},
-                    "高新区": {"postcode_ranges": [(215010, 215012)], "streets": ["示例狮山路", "测试长江路", "示例竹园路", "测试滨河路"]},
+                    "姑苏区": {"postcode_ranges": [(215000, 215009)], "streets": ["观前街", "人民路", "干将路"]},
+                    "工业园区": {"postcode_ranges": [(215021, 215028)], "streets": ["星海街", "现代大道", "金鸡湖大道"]},
+                    "高新区": {"postcode_ranges": [(215010, 215012)], "streets": ["狮山路", "长江路", "竹园路", "滨河路"]},
                 }
             },
         }
@@ -148,17 +148,17 @@ CN_ADMIN: Dict[str, Dict[str, Any]] = {
         "cities": {
             "杭州市": {
                 "districts": {
-                    "西湖区": {"postcode_ranges": [(310012, 310014)], "streets": ["示例文三路", "测试文二路", "示例天目山路", "测试曙光路"]},
-                    "上城区": {"postcode_ranges": [(310002, 310009)], "streets": ["示例解放路", "测试延安路", "示例湖滨路"]},
-                    "下城区": {"postcode_ranges": [(310006, 310009)], "streets": ["示例武林路", "测试环城北路", "示例中山北路"]},
-                    "江干区": {"postcode_ranges": [(310016, 310021)], "streets": ["示例庆春东路", "测试秋涛北路", "示例钱江路", "测试新塘路"]},
+                    "西湖区": {"postcode_ranges": [(310012, 310014)], "streets": ["文三路", "文二路", "天目山路", "曙光路"]},
+                    "上城区": {"postcode_ranges": [(310002, 310009)], "streets": ["解放路", "延安路", "湖滨路"]},
+                    "下城区": {"postcode_ranges": [(310006, 310009)], "streets": ["武林路", "环城北路", "中山北路"]},
+                    "江干区": {"postcode_ranges": [(310016, 310021)], "streets": ["庆春东路", "秋涛北路", "钱江路", "新塘路"]},
                 }
             },
             "宁波市": {
                 "districts": {
-                    "海曙区": {"postcode_ranges": [(315000, 315099)], "streets": ["示例中山路", "测试天一广场路", "示例中山西路"]},
-                    "江北区": {"postcode_ranges": [(315020, 315040)], "streets": ["示例人民路", "测试大闸路", "示例环城北路", "测试湾头路"]},
-                    "鄞州区": {"postcode_ranges": [(315100, 315199)], "streets": ["示例天童北路", "测试钱湖北路", "示例四明中路", "测试鄞州大道"]},
+                    "海曙区": {"postcode_ranges": [(315000, 315099)], "streets": ["中山路", "天一广场路", "中山西路"]},
+                    "江北区": {"postcode_ranges": [(315020, 315040)], "streets": ["人民路", "大闸路", "环城北路", "湾头路"]},
+                    "鄞州区": {"postcode_ranges": [(315100, 315199)], "streets": ["天童北路", "钱湖北路", "四明中路", "鄞州大道"]},
                 }
             },
         }
@@ -167,16 +167,16 @@ CN_ADMIN: Dict[str, Dict[str, Any]] = {
         "cities": {
             "成都市": {
                 "districts": {
-                    "锦江区": {"postcode_ranges": [(610021, 610023)], "streets": ["示例春熙路", "测试红星路", "示例总府路", "测试东大街"]},
-                    "青羊区": {"postcode_ranges": [(610031, 610033)], "streets": ["示例人民中路", "测试宽窄巷子路", "示例天府广场路"]},
-                    "武侯区": {"postcode_ranges": [(610041, 610045)], "streets": ["示例人民南路", "测试科华北路", "示例武侯祠大街"]},
-                    "成华区": {"postcode_ranges": [(610066, 610070)], "streets": ["示例建设路", "测试二仙桥路", "示例府青路", "测试东风路"]},
+                    "锦江区": {"postcode_ranges": [(610021, 610023)], "streets": ["春熙路", "红星路", "总府路", "东大街"]},
+                    "青羊区": {"postcode_ranges": [(610031, 610033)], "streets": ["人民中路", "宽窄巷子路", "天府广场路"]},
+                    "武侯区": {"postcode_ranges": [(610041, 610045)], "streets": ["人民南路", "科华北路", "武侯祠大街"]},
+                    "成华区": {"postcode_ranges": [(610066, 610070)], "streets": ["建设路", "二仙桥路", "府青路", "东风路"]},
                 }
             },
             "绵阳市": {
                 "districts": {
-                    "涪城区": {"postcode_ranges": [(621000, 621099)], "streets": ["示例临园路", "测试长虹大道", "示例涪城路"]},
-                    "游仙区": {"postcode_ranges": [(621000, 621099)], "streets": ["示例游仙路", "测试科学城大道", "示例东津路"]},
+                    "涪城区": {"postcode_ranges": [(621000, 621099)], "streets": ["临园路", "长虹大道", "涪城路"]},
+                    "游仙区": {"postcode_ranges": [(621000, 621099)], "streets": ["游仙路", "科学城大道", "东津路"]},
                 }
             },
         }
@@ -184,6 +184,36 @@ CN_ADMIN: Dict[str, Dict[str, Any]] = {
 }
 
 CN_MOBILE_SECOND_DIGITS = ["3", "4", "5", "6", "7", "8", "9"]
+
+# Comprehensive Chinese name datasets for realistic generation
+# Extended for >=9/10 anti-fake naturalness
+CN_NAMES = {
+    "male": [
+        # Common modern Chinese male given names (2 chars)
+        "伟强", "建国", "志强", "明辉", "海涛", "立军", "国强", "文杰", "俊杰", "宇轩",
+        "浩宇", "子轩", "皓轩", "一鸣", "俊熙", "泽宇", "博文", "天翔", "晨阳", "思远",
+        "嘉伟", "浩然", "子豪", "泽楷", "梓轩", "铭远", "睿哲", "辰逸", "昊天", "文昊",
+        # Common single char given names
+        "伟", "强", "明", "华", "军", "杰", "刚", "勇", "磊", "涛",
+        "斌", "鹏", "飞", "龙", "峰", "波", "松", "建", "宏", "超"
+    ],
+    "female": [
+        # Common modern Chinese female given names (2 chars)
+        "秀英", "桂英", "玉兰", "淑华", "丽华", "婷婷", "美玲", "雅芳", "晓红", "小燕",
+        "梦琳", "思琪", "雨婷", "诗涵", "欣怡", "紫萱", "子萱", "梓涵", "一诺", "语嫣",
+        "芷若", "静怡", "诗雨", "雨欣", "嘉怡", "佳怡", "若熙", "梓萱", "芷晴", "思颖",
+        # Common single char given names
+        "丽", "娟", "红", "芳", "敏", "静", "燕", "萍", "玲", "艳",
+        "霞", "英", "华", "兰", "梅", "娜", "云", "洁", "琴", "蓉"
+    ],
+    "last": [
+        # Most common Chinese surnames (top 40)
+        "王", "李", "张", "刘", "陈", "杨", "黄", "赵", "吴", "周",
+        "徐", "孙", "马", "朱", "胡", "郭", "何", "高", "林", "罗",
+        "郑", "梁", "谢", "宋", "唐", "许", "韩", "冯", "邓", "曹",
+        "彭", "曾", "肖", "田", "董", "袁", "潘", "于", "蒋", "蔡"
+    ],
+}
 
 
 def _pick_from_ranges(rng: random.Random, ranges: List[Tuple[int, int]], width: int) -> str:
@@ -193,37 +223,30 @@ def _pick_from_ranges(rng: random.Random, ranges: List[Tuple[int, int]], width: 
 
 def _generate_cn_phone(rng: random.Random) -> str:
     """
-    Clearly fake but format-valid CN mobile:
-    +86 1[3-9] + 9 digits
-    We use an obvious pattern in the last 8 digits to avoid "real-looking" numbers.
+    Generate realistic CN mobile phone number:
+    +86 1[3-9] + 9 random digits
+    Format: +861XXXXXXXXXX (total 11 digits after +86)
     """
     second = rng.choice(CN_MOBILE_SECOND_DIGITS)
-    # 9 digits after "+861{second}" -> 9 digits
-    # Use "0000" blocks + rng for minimal variability but still deterministic
-    tail = f"{rng.randint(0, 99):02d}" + "0000000"  # total 9 digits
+    # Generate 9 random digits for realistic appearance
+    tail = "".join(str(rng.randint(0, 9)) for _ in range(9))
     return f"+861{second}{tail}"
 
 
-def _generate_cn_name(gender: str) -> str:
+def _generate_cn_name(rng: random.Random, gender: str) -> str:
     """
-    Clearly fake CN name (2-3 CJK chars) so it won't resemble a real identity.
+    Generate realistic Chinese name (2-3 CJK chars).
+    Format: {surname}{given_name} (no space, as per Chinese naming convention)
     """
+    surname = rng.choice(CN_NAMES["last"])
     if gender.lower() == "male":
-        return "测试强"  # 3 chars
-    return "示例丽"      # 3 chars
+        given_name = rng.choice(CN_NAMES["male"])
+    else:
+        given_name = rng.choice(CN_NAMES["female"])
+    return f"{surname}{given_name}"
 
 
-def _generate_cn_dob(
-    rng: random.Random,
-    reference_date: date,
-    min_age: int = 25,
-    max_age: int = 65,
-) -> str:
-    current_year = reference_date.year
-    birth_year = current_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+
 
 
 def _resolve_city_district(province_data: Dict[str, Any], city_field: str) -> Optional[Tuple[str, str]]:
@@ -386,9 +409,9 @@ def generate_cn_profile(seed: Optional[int] = None, reference_date: Optional[dat
     postcode = _pick_from_ranges(rng, district_data["postcode_ranges"], width=6)
 
     gender = rng.choice(["male", "female"])
-    full_name = _generate_cn_name(gender)
+    full_name = _generate_cn_name(rng, gender)
     phone = _generate_cn_phone(rng)
-    birthday = _generate_cn_dob(rng, ref_date, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=ref_date)
 
     profile = {
         "country_iso_code": "CN",

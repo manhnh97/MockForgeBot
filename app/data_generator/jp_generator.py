@@ -14,10 +14,7 @@ import warnings
 from typing import Dict, Any, Optional, Tuple
 from datetime import date
 
-from .base import get_country_name
-
-# Base year for deterministic DOB generation
-BASE_YEAR = 2024
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Prefecture -> City/Ward -> Area -> Exact ZIP (stored as int, 5-7 digits)
@@ -282,18 +279,37 @@ JP_ADMIN: Dict[str, Dict[str, Any]] = {
 }
 
 
+# Extended Japanese name datasets for >=9/10 anti-fake naturalness
 JP_NAMES = {
     "male": [
+        # Popular modern Japanese male given names
         "太郎", "健", "翔", "大輔", "直樹", "悠斗", "亮", "拓也", "翔太", "大樹",
-        "和也", "慎一", "雄一", "智也", "達也", "誠", "剛", "勇", "明", "浩"
+        "和也", "慎一", "雄一", "智也", "達也", "誠", "剛", "勇", "明", "浩",
+        # Additional traditional and modern names
+        "隆", "修", "秀樹", "洋平", "健太", "雅人", "圭介", "康平", "一郎", "次郎",
+        "三郎", "正人", "修一", "博之", "良太", "俊介", "光一", "一樹", "大地", "陸",
+        # Modern baby names
+        "蓮", "湊", "蒼", "陽翔", "悠真", "樹", "颯太", "大翔", "新", "陽太"
     ],
     "female": [
+        # Popular modern Japanese female given names
         "花子", "美咲", "由美", "彩", "愛", "真由", "優子", "美穂", "さくら", "あかり",
-        "みお", "あや", "みなみ", "あい", "ゆい", "なな", "りん", "えみ", "まい", "みき"
+        "みお", "あや", "みなみ", "あい", "ゆい", "なな", "りん", "えみ", "まい", "みき",
+        # Additional traditional and modern names
+        "陽子", "恵子", "裕子", "麻美", "理恵", "直美", "智子", "真理", "久美子", "幸子",
+        "和子", "洋子", "敦子", "京子", "純子", "葉子", "典子", "知子", "美代子", "千代",
+        # Modern baby names
+        "陽葵", "芽依", "結菜", "紬", "凛", "結衣", "蒼", "澪", "咲良", "芽生"
     ],
     "last": [
+        # Most common Japanese surnames (extended list)
         "佐藤", "鈴木", "高橋", "田中", "伊藤", "渡辺", "山本", "中村", "小林", "加藤",
-        "吉田", "山田", "佐々木", "山口", "松本", "井上", "木村", "林", "斎藤", "清水"
+        "吉田", "山田", "佐々木", "山口", "松本", "井上", "木村", "林", "斎藤", "清水",
+        # Additional common surnames
+        "山崎", "中島", "池田", "阿部", "森", "橋本", "石川", "山下", "藤原", "小川",
+        "前田", "後藤", "長谷川", "石田", "中野", "藤田", "上田", "原田", "近藤", "岡田",
+        # More surnames
+        "村上", "坂本", "遠藤", "青木", "太田", "西村", "藤井", "金子", "福田", "岡本"
     ]
 }
 
@@ -325,12 +341,6 @@ def _generate_jp_name(rng: random.Random, gender: str) -> str:
     return f"{last_name} {first_name}"
 
 
-def _generate_jp_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, reference_year: int = BASE_YEAR) -> str:
-    """Generate date of birth in YYYY-MM-DD format (deterministic based on reference_year)."""
-    birth_year = reference_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
 
 def _extract_area_from_address(street_address: str) -> str:
@@ -471,7 +481,7 @@ def _validate_jp_profile(profile: Dict[str, Any]) -> bool:
     return True
 
 
-def generate_jp_profile(seed: Optional[int] = None, reference_year: Optional[int] = None) -> Dict[str, Any]:
+def generate_jp_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
     - Same seed => same output 100%
@@ -479,10 +489,11 @@ def generate_jp_profile(seed: Optional[int] = None, reference_year: Optional[int
     
     Args:
         seed: Random seed for deterministic generation
-        reference_year: Base year for DOB calculation (default: BASE_YEAR=2024)
     """
     rng = random.Random(seed)
-    ref_year = BASE_YEAR if reference_year is None else int(reference_year)
+
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
 
     prefecture = rng.choice(list(JP_ADMIN.keys()))
     city = rng.choice(list(JP_ADMIN[prefecture]["cities"].keys()))
@@ -501,7 +512,7 @@ def generate_jp_profile(seed: Optional[int] = None, reference_year: Optional[int
     gender = rng.choice(["male", "female"])
     full_name = _generate_jp_name(rng, gender)
     phone = _generate_jp_phone(rng)
-    birthday = _generate_jp_dob(rng, 25, 65, reference_year=ref_year)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     # Enforced format for exact parsing:
     chome = rng.randint(1, 5)

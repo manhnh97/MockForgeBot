@@ -9,9 +9,7 @@ import re
 from typing import Dict, Any, Optional
 from datetime import date
 
-from .base import (
-    get_country_name,
-)
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 # Taiwan administrative hierarchy (縣市 -> 區 -> 路/街)
 # CRITICAL: Streets must belong to district, district must belong to county/city
@@ -321,18 +319,7 @@ def _validate_tw_profile(profile: Dict[str, Any], reference_date: Optional[date]
     
     return True
 
-def _generate_tw_dob(
-    rng: random.Random,
-    reference_date: date,
-    min_age: int = 25,
-    max_age: int = 65
-) -> str:
-    """Generate date of birth in YYYY-MM-DD format."""
-    current_year = reference_date.year
-    birth_year = current_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)  # Use 28 to avoid month-end issues
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+
 
 def generate_tw_profile(seed: Optional[int] = None, reference_date: Optional[date] = None) -> Dict[str, Any]:
     """
@@ -345,6 +332,9 @@ def generate_tw_profile(seed: Optional[int] = None, reference_date: Optional[dat
     - No seed => random but still always passes validation
     """
     rng = random.Random(seed)
+
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
     ref_date = reference_date or (date(2025, 1, 1) if seed is not None else date.today())
 
     # Step 1: Pick 縣市 (County/City)
@@ -372,7 +362,7 @@ def generate_tw_profile(seed: Optional[int] = None, reference_date: Optional[dat
     phone = _generate_tw_phone(rng)
     
     # Step 8: Pick DOB (age 25-65)
-    birthday = _generate_tw_dob(rng, ref_date, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
     
     # Build Taiwan-style address: XX號 + 路 + optional 段/巷/弄
     no = rng.randint(1, 999)

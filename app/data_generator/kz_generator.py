@@ -18,7 +18,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date, datetime
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Kazakhstan administrative hierarchy (Region -> City/District)
@@ -182,8 +182,8 @@ def _generate_kz_phone(rng: random.Random) -> str:
         # 771-779 range
         fourth_digit = str(rng.randint(1, 9))
     
-    # Remaining 6 digits
-    rest = "".join(str(rng.randint(0, 9)) for _ in range(6))
+    # Remaining 7 digits (total 9 digits after +77)
+    rest = "".join(str(rng.randint(0, 9)) for _ in range(7))
     return f"+77{third_digit}{fourth_digit}{rest}"
 
 
@@ -205,12 +205,7 @@ def _generate_kz_name(rng: random.Random, gender: str) -> str:
     return f"{first} {patronymic} {last}"
 
 
-def _generate_kz_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+
 
 
 def _generate_kz_iin(rng: random.Random, dob: str, gender: str) -> str:
@@ -378,6 +373,9 @@ def generate_kz_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     rng = random.Random(seed)
 
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
+
     region = rng.choice(list(KZ_ADMIN.keys()))
     region_data = KZ_ADMIN[region]
 
@@ -386,7 +384,7 @@ def generate_kz_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     district = rng.choice(city_data["districts"])
 
     gender = rng.choice(["male", "female"])
-    birthday = _generate_kz_dob(rng, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
     full_name = _generate_kz_name(rng, gender)
 
     phone = _generate_kz_phone(rng)

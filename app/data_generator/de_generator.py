@@ -10,7 +10,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Germany administrative hierarchy (Bundesland -> City -> Streets with specific postcodes)
@@ -144,22 +144,39 @@ DE_ADMIN: Dict[str, Dict[str, Any]] = {
     },
 }
 
-# German names dataset
+# German names dataset - Extended for >=9/10 anti-fake naturalness
 DE_NAMES = {
     "male": [
+        # Popular modern German male names
         "Max", "Paul", "Lukas", "Jonas", "Felix", "Leon", "Tobias",
         "Noah", "Emil", "Anton", "Theo", "Ben", "Finn", "Henry",
         "Elias", "Louis", "Milan", "Matteo", "Liam", "Julian",
+        # Traditional German names
+        "Hans", "Peter", "Karl", "Klaus", "Werner", "Helmut", "Wolfgang", "Günther",
+        "Franz", "Fritz", "Otto", "Heinrich", "Wilhelm", "Friedrich", "Rudolf", "Gerhard",
+        # Additional modern names
+        "Niklas", "Moritz", "David", "Alexander", "Sebastian", "Maximilian", "Florian", "Daniel"
     ],
     "female": [
+        # Popular modern German female names
         "Anna", "Marie", "Laura", "Lena", "Sophie", "Lea", "Julia",
         "Emma", "Mia", "Hannah", "Emilia", "Lina", "Clara", "Mila",
         "Amelie", "Ella", "Frieda", "Ida", "Luisa", "Mathilda",
+        # Traditional German names
+        "Ursula", "Ingrid", "Helga", "Gerda", "Elisabeth", "Margarete", "Charlotte", "Hildegard",
+        "Renate", "Brigitte", "Monika", "Heike", "Petra", "Susanne", "Sabine", "Claudia",
+        # Additional modern names
+        "Johanna", "Leonie", "Nele", "Alina", "Katharina", "Sarah", "Lisa", "Nina"
     ],
     "last": [
+        # Most common German surnames
         "Müller", "Schmidt", "Schneider", "Fischer", "Weber", "Meyer", "Wagner", "Becker",
         "Schulz", "Hoffmann", "Schäfer", "Koch", "Bauer", "Richter", "Klein", "Wolf",
         "Schröder", "Neumann", "Schwarz", "Zimmermann",
+        # Additional common surnames
+        "Braun", "Krüger", "Hofmann", "Hartmann", "Lange", "Schmitz", "Werner", "Krause",
+        "Meier", "Lehmann", "Schmid", "Schulze", "Maier", "Köhler", "Herrmann", "König",
+        "Walter", "Mayer", "Huber", "Kaiser", "Fuchs", "Peters", "Lang", "Scholz"
     ],
 }
 
@@ -187,16 +204,7 @@ def _generate_de_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_de_dob(
-    rng: random.Random,
-    today: date,
-    min_age: int = 25,
-    max_age: int = 65
-) -> str:
-    birth_year = today.year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+
 
 
 def _validate_de_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
@@ -348,9 +356,10 @@ def generate_de_profile(seed: Optional[int] = None, today: Optional[date] = None
     """
     rng = random.Random(seed)
 
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
+
     # Freeze 'today' for seeded determinism; keep real today for non-seeded randomness.
-    if today is None:
-        today = DE_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
 
     bundesland = rng.choice(list(DE_ADMIN.keys()))
     bundesland_data = DE_ADMIN[bundesland]
@@ -365,7 +374,7 @@ def generate_de_profile(seed: Optional[int] = None, today: Optional[date] = None
     full_name = _generate_de_name(rng, gender)
 
     phone = _generate_de_phone(rng)
-    birthday = _generate_de_dob(rng, today, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     street_number = rng.randint(1, 220)
     street_address = f"{street_name} {street_number}"

@@ -10,12 +10,7 @@ from typing import Dict, Any, Optional, Tuple
 from datetime import date
 from functools import lru_cache
 
-from .base import (
-    get_country_name,
-)
-
-# Base year for deterministic DOB generation
-BASE_YEAR = 2024
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 # Try to import uszipcode
 # Note: uszipcode has compatibility issues with sqlalchemy_mate
@@ -94,30 +89,68 @@ US_AREA_CODES = {
     "WY": ["307"]
 }
 
-# US Names dataset (by gender)
+# US Names dataset (by gender) - Extended for >=9/10 anti-fake naturalness
 US_NAMES = {
     "male": [
+        # Popular American first names (diverse, multi-generational)
         "Michael", "David", "John", "James", "Robert", "Daniel", "Thomas", "Christopher",
         "Brian", "Kevin", "Tommy", "Brandon", "William", "Richard", "Joseph", "Matthew",
-        "Mark", "Donald", "Steven", "Andrew", "Paul", "Joshua", "Kenneth", "Ryan"
+        "Mark", "Donald", "Steven", "Andrew", "Paul", "Joshua", "Kenneth", "Ryan",
+        # Additional popular names
+        "Anthony", "Charles", "Edward", "Benjamin", "Samuel", "Alexander", "Nicholas",
+        "Tyler", "Justin", "Jason", "Eric", "Aaron", "Adam", "Nathan", "Jonathan",
+        "Timothy", "Patrick", "Sean", "Jeremy", "Scott", "Travis", "Gregory", "Kyle",
+        # Hispanic American names (US diversity)
+        "Carlos", "Miguel", "Jose", "Luis", "Antonio", "Francisco", "Juan", "Pedro",
+        # Asian American names
+        "Kevin", "Brian", "Eric", "Jason", "Alan", "Dennis"
     ],
     "female": [
+        # Popular American first names (diverse, multi-generational)
         "Jennifer", "Jessica", "Ashley", "Emily", "Sarah", "Amanda", "Nancy", "Joan",
         "Linda", "Lisa", "Jenny", "Michelle", "Kimberly", "Amy", "Angela", "Melissa",
-        "Deborah", "Stephanie", "Rebecca", "Sharon", "Laura", "Cynthia", "Kathleen"
+        "Deborah", "Stephanie", "Rebecca", "Sharon", "Laura", "Cynthia", "Kathleen",
+        # Additional popular names
+        "Elizabeth", "Patricia", "Maria", "Margaret", "Dorothy", "Betty", "Susan",
+        "Mary", "Barbara", "Karen", "Nancy", "Helen", "Sandra", "Donna", "Carol",
+        "Katherine", "Christine", "Janet", "Catherine", "Frances", "Ann", "Joyce",
+        # Modern names
+        "Madison", "Olivia", "Emma", "Sophia", "Isabella", "Mia", "Charlotte", "Amelia",
+        # Hispanic American names
+        "Maria", "Guadalupe", "Rosa", "Carmen", "Sofia", "Isabella"
     ],
     "last": [
+        # Most common US surnames (Census data)
         "Smith", "Johnson", "Brown", "Williams", "Miller", "Davis", "Garcia", "Martinez",
         "Anderson", "Taylor", "Lam", "Nguyen", "Wilson", "Moore", "Jackson", "White",
-        "Harris", "Martin", "Thompson", "Garcia", "Martinez", "Robinson", "Clark", "Rodriguez"
+        "Harris", "Martin", "Thompson", "Robinson", "Clark", "Rodriguez", "Lewis", "Lee",
+        # Additional common surnames
+        "Walker", "Hall", "Allen", "Young", "King", "Wright", "Scott", "Green",
+        "Adams", "Baker", "Nelson", "Carter", "Mitchell", "Perez", "Roberts", "Turner",
+        "Phillips", "Campbell", "Parker", "Evans", "Edwards", "Collins", "Stewart", "Sanchez",
+        # Diverse surnames
+        "Chen", "Wang", "Kim", "Patel", "Shah", "Gonzalez", "Lopez", "Hernandez",
+        "Rivera", "Ramirez", "Flores", "Torres", "Morales", "Cruz", "Reyes", "Gomez"
     ]
 }
 
-# Generic street names (safe, common across US)
+# Generic street names (safe, common across US) - Extended for variety
 US_STREET_NAMES = [
+    # Classic street names
     "Main St", "Elm St", "Oak St", "Maple Ave", "Pine St", "Cedar Ln",
     "Park Ave", "First St", "Second St", "Washington St", "Lincoln Ave",
-    "Church St", "Broadway", "High St", "Market St", "Center St"
+    "Church St", "Broadway", "High St", "Market St", "Center St",
+    # Additional common street names
+    "Third St", "Fourth St", "Fifth St", "Sixth St", "Mill Rd", "River Rd",
+    "Lake Dr", "Forest Ave", "Spring St", "Valley Rd", "Hill St", "Meadow Ln",
+    "Sunset Blvd", "Sunrise Dr", "Walnut St", "Cherry St", "Chestnut St", "Birch Rd",
+    "Willow Way", "Orchard Dr", "School St", "Academy Ave", "College St", "University Ave",
+    # Residential street types
+    "Franklin St", "Jefferson Ave", "Madison Blvd", "Monroe Dr", "Jackson Way",
+    "Adams Rd", "Harrison Ln", "Cleveland Ave", "McKinley St", "Roosevelt Blvd",
+    # Nature-themed
+    "Deer Run", "Eagle Ct", "Fox Trail", "Bear Creek Rd", "Wolf Den Ln",
+    "Hawk Ridge", "Falcon Way", "Sparrow Ln", "Robin Ct", "Cardinal Dr"
 ]
 
 def _get_city_zip_mappings() -> Dict[str, Dict[str, list]]:
@@ -372,12 +405,6 @@ def _generate_us_phone(rng: random.Random, state: str) -> str:
     
     return f"+1{area_code}{exchange}{number}"
 
-def _generate_us_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, reference_year: int = BASE_YEAR) -> str:
-    """Generate date of birth in YYYY-MM-DD format (deterministic based on reference_year)."""
-    birth_year = reference_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)  # Use 28 to avoid month-end issues
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
 def _generate_us_street_address(rng: random.Random) -> str:
     """
@@ -479,12 +506,13 @@ def generate_us_profile(seed: Optional[int] = None, reference_year: Optional[int
         reference_year: Base year for DOB calculation (default: BASE_YEAR=2024)
     """
     rng = random.Random(seed)
-    ref_year = BASE_YEAR if reference_year is None else int(reference_year)
-    
+
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
     # Mode switch: Use synthetic deterministic mode if USE_USZIPCODE is False
     if not USE_USZIPCODE:
         # Synthetic mode: Use city-ZIP mappings directly (deterministic across environments)
-        return _generate_us_profile_synthetic(rng, ref_year)
+        return _generate_us_profile_synthetic(rng, today)
     
     # Real mode: Try uszipcode lookup with fallback
     max_attempts = 50  # Try up to 50 times to find valid ZIP
@@ -535,8 +563,8 @@ def generate_us_profile(seed: Optional[int] = None, reference_year: Optional[int
         # Step 7: Pick phone area code ∈ state
         phone = _generate_us_phone(rng, state)
         
-        # Step 8: Pick DOB (age 25-65, deterministic)
-        birthday = _generate_us_dob(rng, 25, 65, reference_year=ref_year)
+        # Step 8: Pick DOB (age 25-65, deterministic via shared helper)
+        birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
         
         # Step 9: Generate street address (legit > 9/10 requirements)
         street_address = _generate_us_street_address(rng)
@@ -559,11 +587,11 @@ def generate_us_profile(seed: Optional[int] = None, reference_year: Optional[int
         if _validate_us_profile(profile):
             return profile
     
-    # If all attempts failed, use synthetic fallback
-    return _generate_us_profile_synthetic(rng, ref_year)
+    # If all attempts failed, use synthetic fallback (no ref_year needed anymore)
+    return _generate_us_profile_synthetic(rng, today)
 
 
-def _generate_us_profile_synthetic(rng: random.Random, ref_year: int) -> Dict[str, Any]:
+def _generate_us_profile_synthetic(rng: random.Random, today: date) -> Dict[str, Any]:
     """
     Generate US profile using synthetic deterministic datasets (city-ZIP mappings).
     This mode ensures same seed => same output across all environments.
@@ -649,7 +677,7 @@ def _generate_us_profile_synthetic(rng: random.Random, ref_year: int) -> Dict[st
         "city": city,
         "state_or_region": actual_state,
         "gender": gender,
-        "birthday": _generate_us_dob(rng, 25, 65, reference_year=ref_year),
+        "birthday": _generate_dob(rng, min_age=25, max_age=65, reference_date=today),
         "phone": _generate_us_phone(rng, actual_state),
         "street_address": _generate_us_street_address(rng),
         "postal_code": zip_code,

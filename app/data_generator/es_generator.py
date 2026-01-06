@@ -10,7 +10,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Spanish administrative hierarchy (Comunidad Autónoma -> Ciudad -> Streets with specific CP)
@@ -178,22 +178,39 @@ for _com, _data in ES_ADMIN.items():
     _recompute_zip_range_for_comunidad(_data)
 
 
-# Spanish names dataset
+# Spanish names dataset - Extended for >=9/10 anti-fake naturalness
 ES_NAMES = {
     "male": [
+        # Popular modern Spanish male names
         "Juan", "Carlos", "Miguel", "José", "Antonio", "David", "Luis", "Francisco",
         "Manuel", "Javier", "Pedro", "Ángel", "Pablo", "Jorge", "Alejandro", "Fernando",
         "Rafael", "Sergio", "Daniel", "Roberto",
+        # Additional traditional names
+        "Diego", "Enrique", "Alberto", "Andrés", "Ramón", "Álvaro", "Adrián", "Mario",
+        "Víctor", "Iván", "Rubén", "Óscar", "Eduardo", "Jesús", "Raúl", "Emilio",
+        # Regional Spanish names
+        "Gonzalo", "Ignacio", "Santiago", "Guillermo", "Hugo", "Marcos", "Jaime", "Tomás"
     ],
     "female": [
+        # Popular modern Spanish female names
         "María", "Ana", "Carmen", "Laura", "Isabel", "Lucía", "Sofía", "Elena",
         "Patricia", "Cristina", "Marta", "Paula", "Andrea", "Natalia", "Sara", "Raquel",
         "Beatriz", "Silvia", "Rosa", "Pilar",
+        # Additional traditional names
+        "Teresa", "Mercedes", "Dolores", "Concepción", "Antonia", "Manuela", "Josefa", "Francisca",
+        "Claudia", "Irene", "Alba", "Julia", "Rocío", "Nerea", "Eva", "Inés",
+        # Regional Spanish names
+        "Adriana", "Lorena", "Alicia", "Marina", "Nuria", "Verónica", "Sonia", "Esther"
     ],
     "last": [
+        # Most common Spanish surnames
         "García", "Martínez", "López", "Sánchez", "Pérez", "Gómez", "Fernández",
         "Rodríguez", "González", "Torres", "Ruiz", "Díaz", "Moreno", "Álvarez",
         "Jiménez", "Muñoz", "Romero", "Navarro", "Morales", "Delgado",
+        # Additional common surnames
+        "Ortega", "Castro", "Gutiérrez", "Ramos", "Marín", "Molina", "Vázquez", "Blanco",
+        "Suárez", "Serrano", "Medina", "Rubio", "Gil", "Cano", "Vega", "Herrero",
+        "Herrera", "Iglesias", "Santos", "Vargas", "Rivera", "Cortés", "Castillo", "Ramírez"
     ],
 }
 
@@ -217,16 +234,6 @@ def _generate_es_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last1} {last2}"
 
 
-def _generate_es_dob(
-    rng: random.Random,
-    today: date,
-    min_age: int = 25,
-    max_age: int = 65
-) -> str:
-    birth_year = today.year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
 
 def _validate_es_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
@@ -381,9 +388,10 @@ def generate_es_profile(seed: Optional[int] = None, today: Optional[date] = None
     """
     rng = random.Random(seed)
 
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
+
     # Freeze 'today' for seeded determinism; keep real today for non-seeded randomness.
-    if today is None:
-        today = ES_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
 
     comunidad = rng.choice(list(ES_ADMIN.keys()))
     comunidad_data = ES_ADMIN[comunidad]
@@ -398,7 +406,7 @@ def generate_es_profile(seed: Optional[int] = None, today: Optional[date] = None
     full_name = _generate_es_name(rng, gender)
 
     phone = _generate_es_phone(rng)
-    birthday = _generate_es_dob(rng, today, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     street_number = rng.randint(1, 200)
     street_address = f"{street_name}, {street_number}"

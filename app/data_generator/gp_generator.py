@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Dict, Optional
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Commune -> postcode + streets (real place names, but output is tagged)
@@ -120,11 +120,6 @@ def _generate_gp_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    year = date.today().year - rng.randint(min_age, max_age)
-    month = rng.randint(1, 12)
-    day = rng.randint(1, 28)
-    return f"{year}-{month:02d}-{day:02d}"
 
 
 def _normalize_street_only(street_address: str) -> str:
@@ -266,6 +261,9 @@ def generate_gp_profile(*, seed: Optional[int] = None, tag: Optional[str] = None
 
     rng = random.Random(seed)
 
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
+
     commune = rng.choice(list(GP_ADMIN.keys()))
     commune_data = GP_ADMIN[commune]
 
@@ -282,7 +280,7 @@ def generate_gp_profile(*, seed: Optional[int] = None, tag: Optional[str] = None
         "city": commune,
         "state_or_region": "Guadeloupe",  # GP is a single overseas department (no states, but use "Guadeloupe" for consistency)
         "gender": gender,
-        "birthday": _generate_dob(rng, 25, 65),
+        "birthday": _generate_dob(rng, min_age=25, max_age=65, reference_date=today),
         "phone": _generate_gp_phone(rng),
         "street_address": street_address,
         "postal_code": f"{int(commune_data['postcode']):05d}",

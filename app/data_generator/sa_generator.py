@@ -10,7 +10,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Saudi Arabia administrative hierarchy (Region -> City -> Streets with specific postal codes)
@@ -99,12 +99,6 @@ def _generate_sa_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_sa_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
 
 
 def _validate_sa_profile(profile: Dict[str, Any]) -> bool:
@@ -259,6 +253,9 @@ def generate_sa_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     rng = random.Random(seed)
 
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
+
     region = rng.choice(list(SA_ADMIN.keys()))
     region_data = SA_ADMIN[region]
 
@@ -272,7 +269,7 @@ def generate_sa_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     full_name = _generate_sa_name(rng, gender)
 
     phone = _generate_sa_phone(rng)
-    birthday = _generate_sa_dob(rng, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     street_number = rng.randint(1, 9999)
     street_address = f"{street_number} {street_name}"

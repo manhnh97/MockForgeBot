@@ -9,7 +9,7 @@ import unicodedata
 from typing import Dict, Any, Optional
 from datetime import date, timedelta
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Turkish administrative hierarchy (İl → İlçe → Streets)
@@ -203,14 +203,7 @@ def _safe_year_shift(d: date, years: int) -> date:
         return d.replace(year=y, day=28)  # Feb 29 -> Feb 28
 
 
-def _generate_tr_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, today: Optional[date] = None) -> str:
-    """Generate DOB ensuring age is strictly in [min_age, max_age] range."""
-    today = today or date.today()
-    earliest = _safe_year_shift(today, -(max_age + 1)) + timedelta(days=1)
-    latest = _safe_year_shift(today, -min_age)
-    span = (latest - earliest).days
-    dob = earliest + timedelta(days=rng.randint(0, span))  # inclusive
-    return dob.strftime("%Y-%m-%d")
+
 
 
 def _tr_norm(s: str) -> str:
@@ -385,6 +378,9 @@ def generate_tr_profile(seed: Optional[int] = None, today: Optional[date] = None
     - Pass today for deterministic date-dependent fields (DOB, age validation)
     """
     rng = random.Random(seed)
+
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
     
     max_attempts = 10
     for _ in range(max_attempts):
@@ -400,7 +396,7 @@ def generate_tr_profile(seed: Optional[int] = None, today: Optional[date] = None
         full_name = _generate_tr_name(rng, gender)
 
         phone = _generate_tr_phone(rng)
-        birthday = _generate_tr_dob(rng, 25, 65, today=today)
+        birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
         street_no = rng.randint(1, 999)
         street_address = f"{street_no} {street_name}"
@@ -434,7 +430,7 @@ def generate_tr_profile(seed: Optional[int] = None, today: Optional[date] = None
         "city": district,
         "state_or_region": province,
         "gender": "male",
-        "birthday": _generate_tr_dob(rng, 25, 65, today=today),
+        "birthday": _generate_dob(rng, min_age=25, max_age=65, reference_date=today),
         "phone": _generate_tr_phone(rng),
         "street_address": f"{rng.randint(1, 999)} {street_name}",
         "postal_code": _pick_tr_postcode(rng, province_data),

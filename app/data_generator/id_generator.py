@@ -16,7 +16,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date, timedelta
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Indonesia administrative hierarchy (Province -> City/Kabupaten -> Streets with postal codes)
@@ -133,29 +133,7 @@ def _generate_id_name(rng: random.Random, gender: str) -> str:
     return f"{first} {last}"
 
 
-def _generate_id_dob(
-    rng: random.Random,
-    min_age: int = 25,
-    max_age: int = 65,
-    today: Optional[date] = None,
-) -> str:
-    """
-    Generate a date of birth that ensures the person's age on 'today' is strictly
-    within [min_age, max_age] inclusive.
-    """
-    today = today or date.today()
 
-    # Birthdate must be between:
-    # earliest = today - (max_age+1 years) + 1 day
-    # latest   = today - (min_age years)
-    def safe_year_shift(d: date, years: int) -> date:
-        """Safely shift a date by years, handling Feb 29 edge cases."""
-        y = d.year + years
-        try:
-            return d.replace(year=y)
-        except ValueError:
-            # Handle Feb 29 -> Feb 28 for non-leap years
-            return d.replace(year=y, day=28)
 
     earliest = safe_year_shift(today, -(max_age + 1)) + timedelta(days=1)
     latest = safe_year_shift(today, -min_age)
@@ -315,6 +293,9 @@ def generate_id_profile(seed: Optional[int] = None, today: Optional[date] = None
     - If today is not provided, uses date.today() (may vary by day)
     """
     rng = random.Random(seed)
+
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
     today = today or date.today()
 
     province = rng.choice(list(ID_ADMIN.keys()))
@@ -330,7 +311,7 @@ def generate_id_profile(seed: Optional[int] = None, today: Optional[date] = None
     full_name = _generate_id_name(rng, gender)
 
     phone = _generate_id_phone(rng)
-    birthday = _generate_id_dob(rng, 25, 65, today=today)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     # Generate street address (may include RT/RW format)
     street_number = rng.randint(1, 999)

@@ -17,7 +17,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date, datetime
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Solomon Islands administrative hierarchy (Province -> Town/Area -> Village/Ward)
@@ -192,12 +192,7 @@ def _generate_sb_name(rng: random.Random, gender: str) -> str:
     return f"{first} {middle1} {middle2} {last}"
 
 
-def _generate_sb_dob(rng: random.Random, min_age: int = 25, max_age: int = 65) -> str:
-    current_year = date.today().year
-    birth_year = current_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+
 
 
 def _validate_sb_profile(profile: Dict[str, Any]) -> bool:
@@ -329,6 +324,9 @@ def generate_sb_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     rng = random.Random(seed)
 
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
+
     province = rng.choice(list(SB_ADMIN.keys()))
     province_data = SB_ADMIN[province]
 
@@ -337,7 +335,7 @@ def generate_sb_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     village = rng.choice(town_data["villages"])
 
     gender = rng.choice(["male", "female"])
-    birthday = _generate_sb_dob(rng, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
     full_name = _generate_sb_name(rng, gender)
 
     phone = _generate_sb_phone(rng)

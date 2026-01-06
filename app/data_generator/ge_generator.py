@@ -10,10 +10,7 @@ import re
 from datetime import date, datetime, timedelta
 from typing import Dict, Any, List, Tuple, Optional
 
-from .base import get_country_name
-
-# Determinism anchor for seeded runs
-GE_DETERMINISM_ANCHOR_TODAY = date(2026, 1, 1)
+from .base import get_country_name, get_deterministic_today, _generate_dob
 
 # Georgia administrative hierarchy (Region -> City -> Streets with postal codes)
 # Georgia postal codes: 4 digits
@@ -149,25 +146,7 @@ def _safe_year_shift(d: date, years: int) -> date:
         return d.replace(year=y, day=28)
 
 
-def _generate_ge_dob(
-    rng: random.Random,
-    today: date,
-    min_age: int = 25,
-    max_age: int = 65,
-) -> str:
-    """
-    Generate a date of birth that ensures the person's age on 'today' is strictly
-    within [min_age, max_age] inclusive.
-    """
-    # Birthdate must be between:
-    # earliest = today - (max_age+1 years) + 1 day  (age <= max_age)
-    # latest   = today - min_age years              (age >= min_age)
-    earliest = _safe_year_shift(today, -(max_age + 1)) + timedelta(days=1)
-    latest = _safe_year_shift(today, -min_age)
 
-    span = (latest - earliest).days
-    dob = earliest + timedelta(days=rng.randint(0, span))  # inclusive
-    return dob.strftime("%Y-%m-%d")
 
 
 def _validate_ge_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
@@ -184,8 +163,6 @@ def _validate_ge_profile(profile: Dict[str, Any], today: Optional[date] = None) 
     - Birthday: ISO format (YYYY-MM-DD), valid date, age [25, 65] (strict bounds)
     - Street: Street name + house number format
     """
-    if today is None:
-        today = date.today()
     
     # Rule 1: Full Name - Latin letters + spaces, 2-50 characters
     full_name = str(profile.get("full_name", "")).strip()
@@ -292,7 +269,7 @@ def _validate_ge_profile(profile: Dict[str, Any], today: Optional[date] = None) 
     return True
 
 
-def generate_ge_profile(seed: Optional[int] = None, today: Optional[date] = None) -> Dict[str, Any]:
+def generate_ge_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     Generate a complete Georgia profile following strict administrative hierarchy.
     Flow: Region → City → Street → Phone → Name → DOB
@@ -303,12 +280,11 @@ def generate_ge_profile(seed: Optional[int] = None, today: Optional[date] = None
     
     Args:
         seed: Random seed for deterministic generation
-        today: Reference date for DOB calculation (default: anchor date if seeded, else date.today())
     """
     rng = random.Random(seed)
-    
-    if today is None:
-        today = GE_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
+
+    # Deterministic today anchor for seeded runs (so age validation won't drift)
+    today = get_deterministic_today(seed)
     
     max_attempts = 50
     for attempt in range(max_attempts):
@@ -325,7 +301,7 @@ def generate_ge_profile(seed: Optional[int] = None, today: Optional[date] = None
         full_name = _generate_ge_name(rng, gender)
 
         phone = _generate_ge_phone(rng)
-        birthday = _generate_ge_dob(rng, today, 25, 65)
+        birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
         house_number = rng.randint(1, 200)
         street_address = f"{street_name} {house_number}"
@@ -356,7 +332,7 @@ def generate_ge_profile(seed: Optional[int] = None, today: Optional[date] = None
     gender = rng.choice(["male", "female"])
     full_name = _generate_ge_name(rng, gender)
     phone = _generate_ge_phone(rng)
-    birthday = _generate_ge_dob(rng, today, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
     house_number = rng.randint(1, 200)
     street_address = f"{street_name} {house_number}"
     

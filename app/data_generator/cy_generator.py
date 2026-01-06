@@ -10,7 +10,7 @@ from typing import Dict, Any, Optional
 import random
 from datetime import date
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 # Cyprus administrative hierarchy (District -> City -> Streets with specific postcodes)
 # Cyprus postcodes: 4 digits
@@ -163,12 +163,7 @@ def _generate_cy_phone(
     return f"+357{prefix}{rest}"
 
 
-def _generate_cy_dob(rng: random.Random, today: date, min_age: int = 25, max_age: int = 65) -> str:
-    """Generate date of birth in YYYY-MM-DD format."""
-    birth_year = today.year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
+
 
 
 def _postcode_in_district_range(district_data: Dict[str, Any], postcode: int) -> bool:
@@ -327,9 +322,9 @@ def generate_cy_profile(seed: Optional[int] = None, synthetic_mode: bool = True,
     - No seed => random but still always passes validation
     """
     rng = random.Random(seed)
-    
-    if today is None:
-        today = CY_DETERMINISM_ANCHOR_TODAY if seed is not None else date.today()
+
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
 
     district = rng.choice(list(CY_ADMIN.keys()))
     district_data = CY_ADMIN[district]
@@ -343,7 +338,7 @@ def generate_cy_profile(seed: Optional[int] = None, synthetic_mode: bool = True,
     full_name = _generate_cy_name(rng, gender, synthetic_mode=synthetic_mode)
 
     phone = _generate_cy_phone(rng, district=district, synthetic_mode=synthetic_mode)
-    birthday = _generate_cy_dob(rng, today, 25, 65)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     if synthetic_mode:
         unit = f"No. {rng.randint(1, 99)}, Test Area"

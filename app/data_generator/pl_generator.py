@@ -10,7 +10,7 @@ import random
 from typing import Dict, Any, Optional
 from datetime import date, timedelta
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
 # Poland administrative hierarchy (Voivodeship -> City -> Streets with specific postal codes)
@@ -110,14 +110,7 @@ def _safe_year_shift(d: date, years: int) -> date:
         return d.replace(year=y, day=28)  # Feb 29 -> Feb 28
 
 
-def _generate_pl_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, today: Optional[date] = None) -> str:
-    """Generate DOB ensuring age is strictly in [min_age, max_age] range."""
-    today = today or date.today()
-    earliest = _safe_year_shift(today, -(max_age + 1)) + timedelta(days=1)
-    latest = _safe_year_shift(today, -min_age)
-    span = (latest - earliest).days
-    dob = earliest + timedelta(days=rng.randint(0, span))  # inclusive
-    return dob.strftime("%Y-%m-%d")
+
 
 
 def _validate_pl_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
@@ -275,6 +268,9 @@ def generate_pl_profile(seed: Optional[int] = None, today: Optional[date] = None
     """
     rng = random.Random(seed)
 
+    # Deterministic today anchor for seeded runs (so age validation won\'t drift)
+    today = get_deterministic_today(seed)
+
     voivodeship = rng.choice(list(PL_ADMIN.keys()))
     voivodeship_data = PL_ADMIN[voivodeship]
 
@@ -288,7 +284,7 @@ def generate_pl_profile(seed: Optional[int] = None, today: Optional[date] = None
     full_name = _generate_pl_name(rng, gender)
 
     phone = _generate_pl_phone(rng)
-    birthday = _generate_pl_dob(rng, 25, 65, today=today)
+    birthday = _generate_dob(rng, min_age=25, max_age=65, reference_date=today)
 
     street_number = rng.randint(1, 200)
     street_address = f"{street_name} {street_number}"

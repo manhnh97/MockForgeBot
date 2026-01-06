@@ -12,7 +12,7 @@ import warnings
 from typing import Dict, Any, List, Tuple, Optional
 from datetime import date
 
-from .base import get_country_name
+from .base import get_country_name, _generate_dob, get_deterministic_today
 
 # Australia administrative hierarchy (State -> City -> Streets + Postcode Ranges)
 # CRITICAL:
@@ -153,32 +153,45 @@ AU_ADMIN: Dict[str, Dict[str, Any]] = {
     },
 }
 
-# Australian names dataset
+# Australian names dataset - Extended for >=9/10 anti-fake naturalness
 AU_NAMES = {
     "male": [
+        # Popular modern Australian male names
         "James", "Jack", "Liam", "Noah", "Oliver", "Ethan", "Thomas", "Henry",
         "William", "Lucas", "Mason", "Alexander", "Benjamin", "Daniel", "Matthew",
-        "Samuel", "David", "Joseph", "Charlie", "Michael"
+        "Samuel", "David", "Joseph", "Charlie", "Michael",
+        # Additional popular names
+        "Jake", "Ryan", "Joshua", "Dylan", "Cooper", "Hunter", "Max", "Harrison",
+        "Lachlan", "Mitchell", "Jordan", "Jackson", "Aiden", "Riley", "Harrison", "Finn",
+        # Multicultural Australian names
+        "Mohammed", "Wei", "Jayden", "Kai", "Leo", "Zac", "Oscar", "Sebastian"
     ],
     "female": [
+        # Popular modern Australian female names
         "Charlotte", "Olivia", "Amelia", "Isla", "Mia", "Grace", "Sophie", "Ella",
         "Emily", "Ava", "Chloe", "Lily", "Zoe", "Ruby", "Emma", "Isabella",
-        "Harper", "Lucy", "Matilda", "Hannah"
+        "Harper", "Lucy", "Matilda", "Hannah",
+        # Additional popular names
+        "Evie", "Ivy", "Willow", "Georgia", "Scarlett", "Sienna", "Abigail", "Madison",
+        "Sarah", "Jessica", "Jasmine", "Maya", "Maddison", "Bella", "Layla", "Summer",
+        # Multicultural Australian names
+        "Aisha", "Mei", "Aaliyah", "Sakura", "Priya", "Aria", "Aurora", "Luna"
     ],
     "last": [
+        # Common Australian surnames 
         "Smith", "Jones", "Williams", "Brown", "Taylor", "Wilson", "Johnson", "Martin",
         "Nguyen", "Lee", "Anderson", "White", "Harris", "Thompson", "Robinson",
-        "Clark", "Lewis", "Walker", "Hall", "Young"
+        "Clark", "Lewis", "Walker", "Hall", "Young",
+        # Additional common surnames
+        "King", "Wright", "Scott", "Green", "Baker", "Hill", "Adams", "Roberts",
+        "Campbell", "Evans", "Edwards", "Murphy", "Collins", "Stewart", "Miller", "Cook",
+        # Multicultural Australian surnames
+        "Chen", "Wang", "Singh", "Patel", "Kim", "Li", "Tran", "Huang"
     ],
 }
 
 # AU mobile numbers after +61 begin with 4, typically 40–49
 AU_MOBILE_PREFIXES: List[str] = ["40", "41", "42", "43", "44", "45", "47", "48", "49"]
-
-# Base year for deterministic date generation (fixed to avoid time-dependent output)
-# Same seed will produce same DOB regardless of when code runs
-BASE_YEAR = 2024
-
 
 def _pick_au_postcode_from_ranges(rng: random.Random, ranges: List[Tuple[int, int]]) -> str:
     lo, hi = rng.choice(ranges)
@@ -205,27 +218,6 @@ def _generate_au_name(rng: random.Random, gender: str) -> str:
     return f"{first_name} {last_name}"
 
 
-def _generate_au_dob(rng: random.Random, min_age: int = 25, max_age: int = 65, reference_year: Optional[int] = None) -> str:
-    """
-    Generate Australia date of birth.
-    
-    Args:
-        rng: Random instance for deterministic generation
-        min_age: Minimum age (default: 25)
-        max_age: Maximum age (default: 65)
-        reference_year: Reference year for age calculation (default: BASE_YEAR for deterministic output)
-    
-    Returns:
-        Birthday string in YYYY-MM-DD format
-    """
-    if reference_year is None:
-        reference_year = BASE_YEAR
-    birth_year = reference_year - rng.randint(min_age, max_age)
-    birth_month = rng.randint(1, 12)
-    birth_day = rng.randint(1, 28)
-    return f"{birth_year}-{birth_month:02d}-{birth_day:02d}"
-
-
 def _extract_street_name(street_address: str) -> str:
     """
     Convert "96 Davey St" -> "Davey St"
@@ -237,7 +229,7 @@ def _extract_street_name(street_address: str) -> str:
     return " ".join(parts[1:]).strip()
 
 
-def _validate_au_profile(profile: Dict[str, Any]) -> bool:
+def _validate_au_profile(profile: Dict[str, Any], today: Optional[date] = None) -> bool:
     """
     Auto-reject rules for AU profiles.
     Returns True if profile is valid, False if should be rejected.
@@ -253,8 +245,9 @@ def _validate_au_profile(profile: Dict[str, Any]) -> bool:
     - Street: House number + street name format
     """
     import re
-    from datetime import datetime, date
+    from datetime import datetime, date as _date
     
+    _today = today or _date.today()
     # Rule 1: Full Name - Latin letters + spaces, 2-50 characters
     full_name = str(profile.get("full_name", "")).strip()
     if len(full_name) < 2 or len(full_name) > 50:
@@ -353,8 +346,7 @@ def _validate_au_profile(profile: Dict[str, Any]) -> bool:
             return False
         
         birth_date = datetime.strptime(birthday, "%Y-%m-%d").date()
-        today = date.today()
-        age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
+        age = _today.year - birth_date.year - ((_today.month, _today.day) < (birth_date.month, birth_date.day))
         
         # Age must be between 18 and 100
         if age < 18 or age > 100:
@@ -367,7 +359,7 @@ def _validate_au_profile(profile: Dict[str, Any]) -> bool:
                 return False
         
         # Date must not be in the future
-        if birth_date > today:
+        if birth_date > _today:
             return False
     except (ValueError, TypeError):
         return False
@@ -567,22 +559,20 @@ if _VALIDATE_ON_IMPORT:
         )
 
 
-def generate_au_profile(seed: Optional[int] = None, reference_year: Optional[int] = None) -> Dict[str, Any]:
+def generate_au_profile(seed: Optional[int] = None) -> Dict[str, Any]:
     """
     Deterministic generator:
-    - Same seed + reference_year => same output 100%
+    - Same seed => same output 100%
     - No seed => random but still always passes validation
-    
-    Args:
-        seed: Random seed for deterministic generation
-        reference_year: Reference year for age calculation (default: BASE_YEAR=2024 for deterministic output).
-                       When None, uses BASE_YEAR to ensure same seed produces same DOB regardless of when code runs.
     
     Returns:
         Dict containing AU profile with all required fields (country, name, city, state, gender,
         birthday, phone, street_address, postal_code).
     """
     rng = random.Random(seed)
+
+    # Deterministic today anchor for seeded runs (so age validation won't drift)
+    today = get_deterministic_today(seed)
 
     state = rng.choice(list(AU_ADMIN.keys()))
     state_data = AU_ADMIN[state]
@@ -594,10 +584,10 @@ def generate_au_profile(seed: Optional[int] = None, reference_year: Optional[int
     postcode = _pick_au_postcode_from_ranges(rng, city_data["postcode_ranges"])
 
     gender = rng.choice(["male", "female"])
+    birthday = _generate_dob(rng, min_age=18, max_age=65, reference_date=today)
     full_name = _generate_au_name(rng, gender)
 
     phone = _generate_au_phone(rng)
-    birthday = _generate_au_dob(rng, 25, 65, reference_year=reference_year)
 
     street_number = rng.randint(1, 250)
     street_address = f"{street_number} {road}"
@@ -615,7 +605,7 @@ def generate_au_profile(seed: Optional[int] = None, reference_year: Optional[int
         "postal_code": postcode,
     }
 
-    if not _validate_au_profile(profile):
+    if not _validate_au_profile(profile, today=today):
         raise RuntimeError("AU profile generation failed validation unexpectedly.")
 
     return profile
