@@ -443,7 +443,7 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
             )
             return
         
-        # If quantity >= threshold, export only BINs to text file (one file per BIN)
+        # If quantity >= threshold, export full card data to text file (one file per BIN)
         if count >= EXPORT_THRESHOLD:
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             elapsed_time = time.perf_counter() - start_time
@@ -454,8 +454,13 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
                 filename = os.path.join(tempfile.gettempdir(), f"bin_{bin_prefix}_{timestamp}.txt")
                 
                 with open(filename, 'w', encoding='utf-8') as f:
-                    # Write BINs, one per line
-                    f.write('\n'.join(bins_for_this))
+                    # Write full card data (CARD|MM|YYYY|CVV), one per line
+                    lines = []
+                    for card in cards:
+                        expiry_month, expiry_year = generate_expiry_date()
+                        cvv = generate_cvv()
+                        lines.append(f"{card}|{expiry_month}|{expiry_year}|{cvv}")
+                    f.write('\n'.join(lines))
                 
                 files_created.append((filename, bin_prefix, len(bins_for_this)))
             
@@ -464,7 +469,7 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
                 for filename, bin_prefix, bin_count in files_created:
                     await message.reply_document(
                         document=filename,
-                        caption=f"🎲 <b>Generated {bin_count} BINs</b>\n\n<b>BIN:</b> <code>{bin_prefix}</code>\n<b>Time:</b> {elapsed_time:.2f}s",
+                        caption=f"🎲 <b>Generated {bin_count} cards</b>\n\n<b>BIN:</b> <code>{bin_prefix}</code>\n<b>Time:</b> {elapsed_time:.2f}s",
                         parse_mode=ParseMode.HTML
                     )
             finally:
@@ -607,24 +612,50 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
         count = max(MIN_CARD_QUANTITY, min(MAX_CARD_QUANTITY, quantity))
         cards = generate_credit_card_number(bin_pattern, count)
         
-        # If quantity >= threshold, export only BINs to text file
+        # If quantity >= threshold, export full card data to text file
         if count >= EXPORT_THRESHOLD:
-            # Extract BINs (first 6 digits) from each card
-            bins = [card[:BIN_LENGTH] for card in cards]
-            
             # Create temporary file with descriptive name
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             filename = os.path.join(tempfile.gettempdir(), f"bin_{bin_prefix}_{timestamp}.txt")
             
             with open(filename, 'w', encoding='utf-8') as f:
-                # Write BINs, one per line
-                f.write('\n'.join(bins))
+                # Write full card data (CARD|MM|YYYY|CVV), one per line
+                lines = []
+                for card in cards:
+                    # For export, respect the same MM/YYYY/CVV pattern logic as below
+                    if mm_pattern.lower() in ['xx', 'xxxx'] or mm_pattern == '':
+                        expiry_month, _ = generate_expiry_date()
+                    else:
+                        try:
+                            expiry_month = f"{int(mm_pattern):02d}"
+                        except (ValueError, TypeError):
+                            expiry_month, _ = generate_expiry_date()
+
+                    if yyyy_pattern.lower() in ['xxxx', 'xx'] or yyyy_pattern == '':
+                        _, expiry_year = generate_expiry_date()
+                    else:
+                        try:
+                            expiry_year = str(int(yyyy_pattern))
+                        except (ValueError, TypeError):
+                            _, expiry_year = generate_expiry_date()
+
+                    if cvv_pattern.lower() in ['xxx', 'xx', 'xxxx'] or cvv_pattern == '':
+                        cvv = generate_cvv()
+                    else:
+                        try:
+                            cvv = f"{int(cvv_pattern):03d}"
+                        except (ValueError, TypeError):
+                            cvv = generate_cvv()
+
+                    lines.append(f"{card}|{expiry_month}|{expiry_year}|{cvv}")
+
+                f.write('\n'.join(lines))
             
             try:
                 elapsed_time = time.perf_counter() - start_time
                 await message.reply_document(
                     document=filename,
-                    caption=f"🎲 <b>Generated {count} BINs</b>\n\n<b>Time:</b> {elapsed_time:.2f}s\n<b>BIN Prefix:</b> <code>{bin_prefix}</code>",
+                    caption=f"🎲 <b>Generated {count} cards</b>\n\n<b>Time:</b> {elapsed_time:.2f}s\n<b>BIN Prefix:</b> <code>{bin_prefix}</code>",
                     parse_mode=ParseMode.HTML
                 )
             finally:
