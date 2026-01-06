@@ -72,11 +72,11 @@ curl -X POST "http://localhost:8000/api/v1/fake" \
   -d '{"country_code": "US"}'
 ```
 
-### 2. Generate Credit Cards
+### 2. Generate Test Cards
 
 **POST** `/api/v1/gen`
 
-Generate credit card numbers with BIN pattern.
+Generate test credit card numbers with BIN pattern.
 
 **Request Body:**
 ```json

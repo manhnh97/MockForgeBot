@@ -485,7 +485,7 @@ async def handle_multiple_bins(client: Client, message: Message, bin_list: list[
             return
         
         # Format output for quantities < threshold
-        output_lines = [f"🎲 <b>Generate Credit Cards</b> ({len(valid_bins)} BINs)\n"]
+        output_lines = [f"🎲 <b>Generate Test Cards</b> ({len(valid_bins)} BINs)\n"]
         
         for card in all_cards:
             expiry_month, expiry_year = generate_expiry_date()
@@ -534,7 +534,7 @@ async def handle_credit_card_generation(client: Client, message: Message, bin_pa
         cards = generate_credit_card_number(bin_pattern, count)
         
         # Generate output (fixed PIPE format: CARD|MM|YYYY|CVV)
-        output_lines = ["🎲 <b>Generate Credit Cards</b>\n"]
+        output_lines = ["🎲 <b>Generate Test Cards</b>\n"]
         
         for card in cards:
             expiry_month, expiry_year = generate_expiry_date()
@@ -672,7 +672,7 @@ async def handle_credit_card_generation_advanced(client: Client, message: Messag
             return
         
         # Format output for quantities < threshold
-        output_lines = ["🎲 <b>Generate Credit Cards</b>\n"]
+        output_lines = ["🎲 <b>Generate Test Cards</b>\n"]
         
         for card in cards:
             # Parse MM pattern

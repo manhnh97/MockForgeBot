@@ -152,7 +152,7 @@
 			"name": "Credit Cards",
 			"item": [
 				{
-					"name": "Generate Credit Cards",
+					"name": "Generate Test Cards",
 					"request": {
 						"method": "POST",
 						"header": [
@@ -186,7 +186,7 @@
 					"response": []
 				},
 				{
-					"name": "Generate Credit Cards - Multiple BINs",
+					"name": "Generate Test Cards - Multiple BINs",
 					"request": {
 						"method": "POST",
 						"header": [
@@ -220,7 +220,7 @@
 					"response": []
 				},
 				{
-					"name": "Generate Credit Cards - Full Pattern",
+					"name": "Generate Test Cards - Full Pattern",
 					"request": {
 						"method": "POST",
 						"header": [

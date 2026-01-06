@@ -42,9 +42,9 @@ The collection is organized into folders:
 - **Generate Fake Profile - Japan** - Example for Japan
 
 ### 📁 Credit Cards
-- **Generate Credit Cards** - Basic BIN generation
-- **Generate Credit Cards - Multiple BINs** - Multiple BINs at once
-- **Generate Credit Cards - Full Pattern** - Custom pattern format
+- **Generate Test Cards** - Basic BIN generation
+- **Generate Test Cards - Multiple BINs** - Multiple BINs at once
+- **Generate Test Cards - Full Pattern** - Custom pattern format
 
 ### 📁 BIN
 - **Look up BIN Information** - Get BIN details
@@ -69,7 +69,7 @@ The collection is organized into folders:
 GET {{base_url}}/api/v1/fake?country_code=US
 ```
 
-### Generate Credit Cards
+### Generate Test Cards
 ```json
 POST {{base_url}}/api/v1/gen
 {
