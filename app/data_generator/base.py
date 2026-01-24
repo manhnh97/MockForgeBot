@@ -15,7 +15,7 @@ import random
 import string
 import unicodedata
 from datetime import datetime, timedelta, date
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, Optional, Tuple, List
 
 # pandas for pgeocode data handling
 try:
@@ -114,6 +114,9 @@ for country in pycountry.countries:
     if hasattr(country, "alpha_2"):
         COUNTRY_LOOKUP[country.alpha_2.upper()] = country.name
 
+# Cache for supported countries (computed once)
+_SUPPORTED_COUNTRIES_CACHE: Optional[List[str]] = None
+
 def get_country_name(iso_code: str) -> str:
     """
     Get country name from ISO 3166-1 alpha-2 code.
@@ -125,8 +128,11 @@ def get_country_name(iso_code: str) -> str:
     return country_name
 
 def get_supported_countries() -> list[str]:
-    """Get list of all supported ISO 3166-1 alpha-2 country codes."""
-    return sorted(COUNTRY_LOOKUP.keys())
+    """Get list of all supported ISO 3166-1 alpha-2 country codes (cached)."""
+    global _SUPPORTED_COUNTRIES_CACHE
+    if _SUPPORTED_COUNTRIES_CACHE is None:
+        _SUPPORTED_COUNTRIES_CACHE = sorted(COUNTRY_LOOKUP.keys())
+    return _SUPPORTED_COUNTRIES_CACHE.copy()
 
 def is_valid_country_code(iso_code: str) -> bool:
     """Check if an ISO 3166-1 alpha-2 country code is valid."""

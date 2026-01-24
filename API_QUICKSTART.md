@@ -33,10 +33,19 @@ Once running, visit:
 ## Quick Test
 
 ```bash
-# Generate a fake profile
+# Generate a fake profile for specific country
 curl -X POST "http://localhost:8000/api/v1/fake" \
   -H "Content-Type: application/json" \
   -d '{"country_code": "US"}'
+
+# Generate a fake profile for random country
+curl -X POST "http://localhost:8000/api/v1/fake/random" \
+  -H "Content-Type: application/json"
+
+# Or use random as country_code
+curl -X POST "http://localhost:8000/api/v1/fake" \
+  -H "Content-Type: application/json" \
+  -d '{"country_code": "random"}'
 
 # Generate credit cards
 curl -X POST "http://localhost:8000/api/v1/gen" \
@@ -59,7 +68,7 @@ Your bot can now connect to the API instead of using Telegram directly:
 ```python
 import requests
 
-# Generate profile
+# Generate profile for specific country
 response = requests.post(
     "http://localhost:8000/api/v1/fake",
     json={"country_code": "US"}
@@ -67,6 +76,12 @@ response = requests.post(
 profile = response.json()["data"]
 print(f"Name: {profile['full_name']}")
 print(f"Email: {profile['email']}")
+
+# Generate profile for random country
+response = requests.post("http://localhost:8000/api/v1/fake/random")
+profile = response.json()
+print(f"Random country: {profile['country_name']} ({profile['country_code']})")
+print(f"Name: {profile['data']['full_name']}")
 ```
 
 See [API.md](API.md) for complete documentation.

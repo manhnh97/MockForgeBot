@@ -31,17 +31,22 @@ Once the server is running, visit:
 
 ### 1. Generate Fake Profile
 
-**POST** `/api/v1/fake`
+**POST** `/api/v1/fake`  
+**GET** `/api/v1/fake?country_code=US`
 
 Generate a fake user profile for the specified country.
 
 **Request Body:**
 ```json
 {
-  "country_code": "US",
+  "country_code": "US",  // or "random" for random country
   "seed": 12345  // optional, for deterministic generation
 }
 ```
+
+**Query Parameters (GET):**
+- `country_code`: ISO 3166-1 alpha-2 country code (e.g., "US", "FR", "JP") or "random"
+- `seed`: Optional integer for deterministic generation
 
 **Response:**
 ```json
@@ -67,9 +72,53 @@ Generate a fake user profile for the specified country.
 
 **Example:**
 ```bash
+# Generate profile for specific country
 curl -X POST "http://localhost:8000/api/v1/fake" \
   -H "Content-Type: application/json" \
   -d '{"country_code": "US"}'
+
+# Generate profile for random country
+curl -X POST "http://localhost:8000/api/v1/fake" \
+  -H "Content-Type: application/json" \
+  -d '{"country_code": "random"}'
+
+# GET method with random country
+curl "http://localhost:8000/api/v1/fake?country_code=random"
+```
+
+### 1a. Generate Random Country Profile
+
+**GET** `/api/v1/fake/random`  
+**POST** `/api/v1/fake/random`
+
+Generate a fake user profile for a randomly selected country. This is a convenience endpoint that automatically selects a random country from all supported countries.
+
+**Query Parameters (GET):**
+- `seed`: Optional integer for deterministic generation
+
+**Request Body (POST):**
+```json
+{
+  "seed": 12345  // optional, for deterministic generation
+}
+```
+
+**Response:**
+Same format as `/api/v1/fake` endpoint.
+
+**Example:**
+```bash
+# GET request
+curl "http://localhost:8000/api/v1/fake/random"
+
+# POST request
+curl -X POST "http://localhost:8000/api/v1/fake/random" \
+  -H "Content-Type: application/json"
+
+# With seed
+curl -X POST "http://localhost:8000/api/v1/fake/random" \
+  -H "Content-Type: application/json" \
+  -d '{"seed": 12345}'
 ```
 
 ### 2. Generate Test Cards
@@ -229,11 +278,16 @@ Get list of all available API endpoints.
 {
   "success": true,
   "endpoints": {
-    "fake": {
-      "method": "POST",
-      "path": "/api/v1/fake",
-      "description": "Generate fake user profile"
-    },
+            "fake": {
+                "method": "POST/GET",
+                "path": "/api/v1/fake",
+                "description": "Generate fake user profile (supports 'random' as country_code)"
+            },
+            "fake_random": {
+                "method": "GET/POST",
+                "path": "/api/v1/fake/random",
+                "description": "Generate fake user profile for random country"
+            },
     ...
   }
 }
