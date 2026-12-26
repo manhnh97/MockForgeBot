@@ -550,6 +550,36 @@ _GENERATOR_MAP = {
     "GE": generate_ge_profile,
 }
 
+def _phone_matches_country(phone: str, iso_code: str) -> bool:
+    """True when the number is valid and belongs to this country."""
+    if not phone or phone in ("N/A", "NA"):
+        return False
+    try:
+        import phonenumbers
+    except Exception:
+        return True
+    try:
+        parsed = phonenumbers.parse(str(phone), None)
+    except Exception:
+        return False
+    from data.phone_formats import _PARENT_REGION
+    region = phonenumbers.region_code_for_number(parsed)
+    iso = iso_code.upper()
+    return phonenumbers.is_valid_number(parsed) and region in (iso, _PARENT_REGION.get(iso))
+
+
+def _ensure_realistic_phone(iso_code: str, profile: Dict[str, Any]) -> Dict[str, Any]:
+    """Replace a dedicated generator's phone when it is not a real number for that country."""
+    phone = str(profile.get("phone") or "")
+    if _phone_matches_country(phone, iso_code):
+        return profile
+    from data.phone_formats import generate_realistic_phone
+    realistic = generate_realistic_phone(iso_code)
+    if realistic:
+        profile["phone"] = realistic
+    return profile
+
+
 # Main entry point
 def generate_python_fields(iso_code: str) -> Dict[str, Any]:
     """
@@ -618,7 +648,8 @@ def generate_python_fields(iso_code: str) -> Dict[str, Any]:
     # Route to country-specific generators using pre-built dictionary mapping
     generator = _GENERATOR_MAP.get(iso_upper)
     if generator:
-        return generator()
+        profile = generator()
+        return _ensure_realistic_phone(iso_upper, profile)
     
     # Generic generator for all other countries (supports all ISO 3166-1 alpha-2 codes)
     return _generate_generic_profile(iso_code)
@@ -635,7 +666,7 @@ def _generate_generic_profile(iso_code: str) -> Dict[str, Any]:
         Dictionary containing generated profile fields
     """
     # Generate name with gender to ensure consistency
-    initial_gender = random.choice(["male", "female", "other"])
+    initial_gender = random.choice(["male", "female"])
     full_name, inferred_gender = generate_full_name(iso_code, gender=initial_gender)
     gender = inferred_gender
     
@@ -645,8 +676,9 @@ def _generate_generic_profile(iso_code: str) -> Dict[str, Any]:
     # Generate postal code and city together to ensure they match
     postal_code, city = generate_postal_code_and_city(iso_code, state_name)
     
-    # Generate phone number validated with phonenumbers
-    phone = generate_phone_with_validation(iso_code)
+    # Generate phone number validated with phonenumbers.
+    # Uninhabited territories have no calling code.
+    phone = generate_phone_with_validation(iso_code) or "N/A"
     
     # Generate street address
     street_address = generate_street_address(iso_code)

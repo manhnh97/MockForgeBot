@@ -44,7 +44,7 @@ _COUNTRIES_4DIGIT = [
 ]
 
 _COUNTRIES_6DIGIT = [
-    "CN", "IN", "RU", "SG", "HK", "BY", "IR", "KZ", "UZ", "EC", "CO"
+    "CN", "IN", "RU", "SG", "BY", "IR", "KZ", "UZ", "EC", "CO"
 ]
 # VN uses 5-digit postal codes, not 6-digit
 
@@ -126,6 +126,12 @@ POSTAL_FORMATS: dict[str, Callable[[], str]] = {
     "GG": lambda: f"{random.choice(['GY'])}{random.randint(1, 10)}{random.choice('ABCDEFGHJKLMNOPQRSTUVWXYZ')} {random.randint(1, 9)}{random.choice('ABCDEFGHJKLMNOPQRSTUVWXYZ')}{random.choice('ABCDEFGHJKLMNOPQRSTUVWXYZ')}",
     "IM": lambda: f"{random.choice(['IM'])}{random.randint(1, 9)}{random.choice('ABCDEFGHJKLMNOPQRSTUVWXYZ')} {random.randint(1, 9)}{random.choice('ABCDEFGHJKLMNOPQRSTUVWXYZ')}{random.choice('ABCDEFGHJKLMNOPQRSTUVWXYZ')}",
     "CL": lambda: f"{random.randint(1000000, 9999999)}",
+    # Hong Kong has no postal-code system.
+    "HK": lambda: "N/A",
+    # Qatar has no postal-code system in general use.
+    "QA": lambda: "",
+    # UAE uses PO boxes, not a public street postcode.
+    "AE": lambda: "",
 }
 
 

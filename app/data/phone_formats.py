@@ -9,12 +9,259 @@ Author: MockForgeBot
 """
 
 import random
-from typing import Callable
+from typing import Callable, Optional
 
 
 # =========================
 # Helper utilities
 # =========================
+
+# Territories with no assigned calling code (research stations, uninhabited).
+_NO_CALLING_CODE = {"AQ", "BV", "GS", "HM", "PN", "TF", "UM"}
+
+# Territories whose numbers are issued from a parent plan. libphonenumber
+# attributes every valid number to the parent, never to the territory.
+_PARENT_REGION = {
+    "AX": "FI", "BL": "GP", "MF": "GP", "CC": "AU", "CX": "AU",
+    "EH": "MA", "SJ": "NO", "VA": "IT",
+}
+
+_example_cache: dict[str, Optional[tuple]] = {}
+
+
+def _example_template(iso: str):
+    """Return (calling_code, national_significant_number) for a country, cached."""
+    iso = iso.upper()
+    if iso in _example_cache:
+        return _example_cache[iso]
+    template = None
+    try:
+        import phonenumbers
+        from phonenumbers import PhoneNumberType
+        from phonenumbers.phonenumberutil import (
+            country_code_for_region,
+            example_number,
+            example_number_for_type,
+        )
+        cc = country_code_for_region(iso)
+        example = (
+            example_number_for_type(iso, PhoneNumberType.MOBILE)
+            or example_number(iso)
+        )
+        if cc and example and example.national_number:
+            template = (int(cc), str(example.national_number))
+    except Exception:
+        template = None
+    _example_cache[iso] = template
+    return template
+
+
+def _random_from_pattern(pattern: str, attempts: int = 80) -> Optional[str]:
+    """Draw a national number that matches a phonenumbers regex, or None.
+
+    Uses rstr when it is installed. Otherwise walks a small subset of the
+    syntax these patterns actually use: digits, \\d, [], |, and groups.
+    """
+    if not pattern:
+        return None
+    try:
+        import rstr
+        for _ in range(6):
+            value = rstr.xeger(pattern)
+            if value and value.isdigit():
+                return value
+    except Exception:
+        pass
+
+    import re
+    compiled = None
+    try:
+        compiled = re.compile("^(?:" + pattern + ")$")
+    except re.error:
+        return None
+
+    def _walk(src: str, pos: int = 0):
+        out = []
+        while pos < len(src):
+            ch = src[pos]
+            if ch == "\\":
+                if pos + 1 < len(src) and src[pos + 1] == "d":
+                    out.append(str(random.randint(0, 9)))
+                    pos += 2
+                else:
+                    return None, pos
+            elif ch == "(":
+                depth = 1
+                i = pos + 1
+                while i < len(src) and depth:
+                    if src[i] == "(":
+                        depth += 1
+                    elif src[i] == ")":
+                        depth -= 1
+                    i += 1
+                inner = src[pos + 1:i - 1]
+                if inner.startswith("?:"):
+                    inner = inner[2:]
+                choice = random.choice(inner.split("|")) if "|" in inner else inner
+                piece, _ = _walk(choice)
+                if piece is None:
+                    return None, pos
+                out.append(piece)
+                pos = i
+            elif ch == "[":
+                end = src.find("]", pos)
+                if end < 0:
+                    return None, pos
+                body = src[pos + 1:end]
+                options = []
+                j = 0
+                while j < len(body):
+                    if j + 2 < len(body) and body[j + 1] == "-" and body[j] != "\\":
+                        options.extend(chr(c) for c in range(ord(body[j]), ord(body[j + 2]) + 1))
+                        j += 3
+                    else:
+                        options.append(body[j])
+                        j += 1
+                options = [o for o in options if o.isdigit()]
+                if not options:
+                    return None, pos
+                out.append(random.choice(options))
+                pos = end + 1
+            elif ch == "{":
+                end = src.find("}", pos)
+                if end < 0 or not out:
+                    return None, pos
+                spec = src[pos + 1:end]
+                if "," in spec:
+                    a, b = spec.split(",", 1)
+                    lo = int(a) if a else 0
+                    hi = int(b) if b else lo
+                else:
+                    lo = hi = int(spec)
+                count = random.randint(lo, max(lo, hi))
+                last = out[-1]
+                # {n} after a group applies to the group once already emitted,
+                # so only the extra copies are single digits of the same length.
+                if len(last) > 1:
+                    extra = "".join(str(random.randint(0, 9)) for _ in range(len(last) * max(0, count - 1)))
+                    out.append(extra)
+                else:
+                    out[-1] = last * count
+                pos = end + 1
+            elif ch.isdigit():
+                out.append(ch)
+                pos += 1
+            elif ch in "|)":
+                break
+            else:
+                return None, pos
+        return "".join(out), pos
+
+    for _ in range(attempts):
+        top = random.choice(pattern.split("|")) if pattern.count("|") and not pattern.startswith("(") else pattern
+        # Split only on top-level alternation.
+        parts = []
+        buf = []
+        depth = 0
+        for ch in pattern:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth = max(0, depth - 1)
+            if ch == "|" and depth == 0:
+                parts.append("".join(buf))
+                buf = []
+            else:
+                buf.append(ch)
+        parts.append("".join(buf))
+        chosen = random.choice([p for p in parts if p]) if parts else pattern
+        value, _ = _walk(chosen)
+        if value and compiled.match(value):
+            return value
+    return None
+
+
+def generate_realistic_phone(iso_code: str, attempts: int = 40) -> str:
+    """
+    Build an E.164 number for a country.
+
+    Uses the real calling code and the length of a published example number,
+    then keeps the first valid candidate. Countries with no calling code
+    (Antarctica and a few uninhabited territories) return an empty string.
+    """
+    iso = (iso_code or "").upper()
+    if iso in _NO_CALLING_CODE:
+        return ""
+
+    template = _example_template(iso)
+    if not template:
+        return f"+{rand_digits(2)}{rand_digits(8)}"
+
+    cc, national = template
+
+    # Prefer a number drawn from the country's published mobile pattern.
+    # Narrow plans (territories, shared calling codes) reject random tails.
+    try:
+        from phonenumbers import PhoneMetadata
+        meta = PhoneMetadata.metadata_for_region(iso)
+        pattern = ""
+        if meta and meta.mobile and meta.mobile.national_number_pattern:
+            pattern = meta.mobile.national_number_pattern
+        elif meta and meta.general_desc and meta.general_desc.national_number_pattern:
+            pattern = meta.general_desc.national_number_pattern
+        if pattern:
+            import phonenumbers
+            from phonenumbers import PhoneNumberFormat
+            # Shared calling codes (AX/FI, CC/AU, VA/IT, ...) need several draws
+            # before one is attributed to this territory rather than the parent.
+            for _ in range(12):
+                drawn = _random_from_pattern(pattern)
+                if not drawn:
+                    break
+                candidate = f"+{cc}{drawn}"
+                try:
+                    parsed = phonenumbers.parse(candidate, iso)
+                except Exception:
+                    continue
+                region = phonenumbers.region_code_for_number(parsed)
+                accepted = region == iso or region == _PARENT_REGION.get(iso)
+                if phonenumbers.is_valid_number(parsed) and accepted:
+                    return phonenumbers.format_number(parsed, PhoneNumberFormat.E164)
+    except Exception:
+        pass
+    # Keep only the leading 1-2 digits (the operator/area hint). Copying a
+    # longer slice of the published example often lands on a reserved test range.
+    prefix_len = 1 if len(national) <= 6 else 2
+    prefix = national[:prefix_len]
+    tail_len = max(1, len(national) - prefix_len)
+
+    try:
+        import phonenumbers
+        from phonenumbers import PhoneNumberFormat
+    except Exception:
+        phonenumbers = None
+        PhoneNumberFormat = None
+
+    for i in range(max(1, attempts)):
+        # Nudge the example itself on the first try so well-known samples
+        # are not copied verbatim, then randomise the subscriber portion.
+        if i == 0 and tail_len >= 2:
+            tail = national[prefix_len:-1] + str((int(national[-1]) + 1) % 10)
+        else:
+            tail = rand_digits(tail_len)
+        candidate = f"+{cc}{prefix}{tail}"
+        if phonenumbers is None:
+            return candidate
+        try:
+            parsed = phonenumbers.parse(candidate, iso)
+            if phonenumbers.is_valid_number(parsed) and phonenumbers.region_code_for_number(parsed) in (iso, None):
+                return phonenumbers.format_number(parsed, PhoneNumberFormat.E164)
+        except Exception:
+            continue
+
+    # Last resort: the published example, clearly a synthetic stand-in.
+    return f"+{cc}{national}"
+
 
 def rand_digits(n: int) -> str:
     """
@@ -231,5 +478,6 @@ def get_phone_number(iso_code: str) -> str:
     if generator:
         return generator()
 
-    # Generic fallback (safe, non-crashing)
-    return f"+{rand_digits(2)} {rand_digits(3)} {rand_digits(3)} {rand_digits(4)}"
+    # Realistic fallback: real country calling code + a national number
+    # whose length matches a published example (mobile preferred).
+    return generate_realistic_phone(iso)

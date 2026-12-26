@@ -230,16 +230,21 @@ def _generate_ad_phone(rng: random.Random) -> str:
     rest5 = "".join(str(rng.randint(0, 9)) for _ in range(5))
     return f"+376{first}{rest5}"
 
+def _ad_word(rng: random.Random, pool) -> str:
+    """One name token. Compound entries such as 'Jean Pierre' count as one token."""
+    for _ in range(12):
+        word = rng.choice(pool).strip()
+        if word and " " not in word:
+            return word
+    return rng.choice(pool).split()[0]
+
+
 def _generate_ad_name(rng: random.Random, gender: str) -> str:
-    """Andorra name: 1–3 words, diacritics allowed."""
-    first = rng.choice(AD_NAMES["male"] if gender == "male" else AD_NAMES["female"])
-    if rng.random() < 0.25:
-        return first
-    last = rng.choice(AD_NAMES["last"])
-    if rng.random() < 0.8:
-        return f"{first} {last}"
-    middle = rng.choice(AD_NAMES["male"] if gender == "male" else AD_NAMES["female"])
-    return f"{first} {middle} {last}"
+    """Andorra name: 2 words, diacritics allowed. Validator allows at most 3."""
+    pool = AD_NAMES["male"] if gender == "male" else AD_NAMES["female"]
+    first = _ad_word(rng, pool)
+    last = _ad_word(rng, AD_NAMES["last"])
+    return f"{first} {last}"
 
 def _generate_ad_street_address(rng: random.Random, parish: str) -> str:
     """

@@ -70,6 +70,8 @@ from identity_tracker import tracker
 from data.street_names import get_street_names
 from data.postal_formats import get_postal_code
 from data.phone_formats import get_phone_number
+from data.local_names import LOCAL_NAMES as _LOCAL_NAMES
+from data.local_places import LOCAL_PLACES as _LOCAL_PLACES
 
 # =========================
 # Determinism helpers
@@ -638,6 +640,17 @@ def _get_cached_address(locale) -> Optional[Address]:
     except Exception:
         return None
 
+_MIMESIS_LOCALE_MAP = None
+
+
+def _mimesis_locale_map():
+    """Countries that have a real Mimesis locale (not the English default)."""
+    global _MIMESIS_LOCALE_MAP
+    if _MIMESIS_LOCALE_MAP is None:
+        _MIMESIS_LOCALE_MAP = {}
+    return _MIMESIS_LOCALE_MAP
+
+
 def _get_mimesis_locale(iso_code: str):
     if not MIMESIS_AVAILABLE or Locale is None:
         return None
@@ -690,16 +703,14 @@ def _get_mimesis_locale(iso_code: str):
         # Other Europe
         "PL": Locale.PL, "RU": Locale.RU, "TR": Locale.TR, "SE": Locale.SV,
         "NO": Locale.NO, "DK": Locale.DA, "FI": Locale.FI, "GR": Locale.EL,
-        "CZ": Locale.CS, "HU": Locale.HU, "RO": Locale.RO, "BG": Locale.BG,
-        "HR": Locale.HR, "SK": Locale.SK, "SI": Locale.SL, "LT": Locale.LT,
-        "LV": Locale.LV, "EE": Locale.ET, "IS": Locale.IS,
-        "AD": Locale.CA,
+        "CZ": Locale.CS, "HU": Locale.HU, "HR": Locale.HR, "SK": Locale.SK,
+        "SI": Locale.SL, "LT": Locale.LT, "LV": Locale.LV, "EE": Locale.ET,
+        "IS": Locale.IS, "AD": Locale.CA,
 
         # Asia
         "JP": Locale.JA, "KR": Locale.KO, "CN": Locale.ZH, "TW": Locale.ZH,
         "HK": Locale.ZH, "MO": Locale.ZH, "VN": Locale.VI, "TH": Locale.TH,
         "ID": Locale.ID, "MY": Locale.MS, "BN": Locale.MS,
-        "KH": Locale.KM, "LA": Locale.LO,
 
         # Middle East
         "IL": Locale.HE, "SA": Locale.AR, "AE": Locale.AR, "IQ": Locale.AR,
@@ -708,7 +719,12 @@ def _get_mimesis_locale(iso_code: str):
         "SY": Locale.AR, "PS": Locale.AR, "EG": Locale.AR,
     }
 
-    return locale_mapping.get(iso_code, Locale.EN)
+    global _MIMESIS_LOCALE_MAP
+    _MIMESIS_LOCALE_MAP = locale_mapping
+    try:
+        return locale_mapping.get(iso_code)
+    except Exception:
+        return None
 
 _BASE_FAKER_LOCALE_MAP = {
     "US": "en_US", "GB": "en_GB", "AU": "en_AU", "NZ": "en_NZ", "IE": "en_IE",
@@ -755,12 +771,38 @@ def get_faker_locale(iso_code: str) -> str:
         locale = locale.split(",")[0].strip()
     return locale
 
+def _generate_local_name(iso_code: str, gender: Optional[str] = None) -> Tuple[str, str]:
+    """Name from a country list, or a neutral synthetic label when none exists."""
+    iso = iso_code.upper()
+    rng = get_rng(None)
+    g = (gender or "").lower()
+    if g not in ("male", "female"):
+        g = rng.choice(["male", "female"])
+    pool = _LOCAL_NAMES.get(iso)
+    if pool:
+        first = rng.choice(pool[g])
+        last = rng.choice(pool["last"])
+        return (f"{first} {last}", g)
+    # No locale and no name list: say so, instead of "John Doe (XX)".
+    try:
+        country = get_country_name(iso)
+    except Exception:
+        country = iso
+    return (f"Synthetic {country} Resident", g)
+
+
 def generate_full_name(iso_code: str, gender: Optional[str] = None) -> Tuple[str, str]:
     """
     Generate a full name using Mimesis (or Faker fallback) based on country locale.
     NOTE: This is best-effort deterministic; 3rd-party libs may not be seedable here.
     """
-    if MIMESIS_AVAILABLE and Person is not None:
+    iso_code = iso_code.upper()
+    # Only use a locale library when this country actually has one.
+    # Defaulting everyone else to English produced "John Doe (KE)" style names.
+    has_locale = iso_code in _BASE_FAKER_LOCALE_MAP or (
+        MIMESIS_AVAILABLE and Locale is not None and iso_code in _mimesis_locale_map()
+    )
+    if has_locale and MIMESIS_AVAILABLE and Person is not None:
         try:
             locale = _get_mimesis_locale(iso_code)
             if locale is not None:
@@ -787,38 +829,39 @@ def generate_full_name(iso_code: str, gender: Optional[str] = None) -> Tuple[str
         except Exception:
             pass
 
-    if FAKER_AVAILABLE:
+    if has_locale and FAKER_AVAILABLE:
         try:
             locale = get_faker_locale(iso_code)
             fake = _get_cached_faker(locale)
-            if not fake:
-                return (f"John Doe ({iso_code})", "male")
+            if fake:
+                if gender and gender.lower() in ["male", "female"]:
+                    try:
+                        if gender.lower() == "male":
+                            first_name = fake.first_name_male() if hasattr(fake, "first_name_male") else fake.first_name()
+                            last_name = fake.last_name()
+                            name = _filter_vietnamese_titles(f"{first_name} {last_name}", iso_code)
+                            return (name, "male")
+                        else:
+                            first_name = fake.first_name_female() if hasattr(fake, "first_name_female") else fake.first_name()
+                            last_name = fake.last_name()
+                            name = _filter_vietnamese_titles(f"{first_name} {last_name}", iso_code)
+                            return (name, "female")
+                    except Exception:
+                        pass
 
-            if gender and gender.lower() in ["male", "female"]:
-                try:
-                    if gender.lower() == "male":
-                        first_name = fake.first_name_male() if hasattr(fake, "first_name_male") else fake.first_name()
-                        last_name = fake.last_name()
-                        name = _filter_vietnamese_titles(f"{first_name} {last_name}", iso_code)
-                        return (name, "male")
-                    else:
-                        first_name = fake.first_name_female() if hasattr(fake, "first_name_female") else fake.first_name()
-                        last_name = fake.last_name()
-                        name = _filter_vietnamese_titles(f"{first_name} {last_name}", iso_code)
-                        return (name, "female")
-                except Exception:
-                    pass
-
-            name = _filter_vietnamese_titles(fake.name(), iso_code)
-            inferred = infer_gender_from_name(name)
-            return (name, inferred)
+                name = _filter_vietnamese_titles(fake.name(), iso_code)
+                inferred = infer_gender_from_name(name)
+                return (name, inferred)
         except Exception:
             pass
 
-    return (f"John Doe ({iso_code})", "male")
+    return _generate_local_name(iso_code, gender)
 
 def generate_state_or_region(iso_code: str) -> str:
     """Generate a state or region using Mimesis (or Faker fallback)."""
+    places = _LOCAL_PLACES.get(iso_code.upper())
+    if places:
+        return _pick_rng(None).choice(places["region"])
     if MIMESIS_AVAILABLE and Address is not None:
         try:
             locale = _get_mimesis_locale(iso_code)
@@ -855,6 +898,10 @@ def generate_state_or_region(iso_code: str) -> str:
 
 def generate_city_with_state(iso_code: str, state_name: Optional[str] = None) -> Tuple[str, str]:
     """Generate a city name and (optionally) keep a provided state/region."""
+    places = _LOCAL_PLACES.get(iso_code.upper())
+    if places:
+        city = _pick_rng(None).choice(places["city"])
+        return (city, state_name or _pick_rng(None).choice(places["region"]))
     if MIMESIS_AVAILABLE and Address is not None:
         try:
             locale = _get_mimesis_locale(iso_code)
@@ -921,21 +968,29 @@ def generate_phone(iso_code: str, format_output: bool = False) -> str:
     return phone
 
 def generate_phone_with_validation(iso_code: str) -> str:
-    """Generate phone number validated with phonenumbers library."""
-    phone = generate_phone(iso_code, format_output=False)
+    """Generate a phone number that phonenumbers accepts for this country."""
+    iso = iso_code.upper()
+    phone = generate_phone(iso, format_output=False)
 
-    if phonenumbers is not None:
-        for _ in range(_MAX_PHONE_VALIDATION_ATTEMPTS):
-            try:
-                parsed = phonenumbers.parse(phone, iso_code.upper())
-                if phonenumbers.is_valid_number(parsed):
-                    formatted = phonenumbers.format_number(parsed, PhoneNumberFormat.E164)
-                    return formatted if formatted else phone
-            except (NumberParseException, Exception):
-                pass
-            phone = generate_phone(iso_code, format_output=False)
+    if phonenumbers is None or PhoneNumberFormat is None:
+        return phone
 
-    return phone
+    for _ in range(_MAX_PHONE_VALIDATION_ATTEMPTS):
+        try:
+            parsed = phonenumbers.parse(phone, iso)
+            if (
+                phonenumbers.is_valid_number(parsed)
+                and phonenumbers.region_code_for_number(parsed) in (iso, None)
+            ):
+                formatted = phonenumbers.format_number(parsed, PhoneNumberFormat.E164)
+                return formatted if formatted else phone
+        except (NumberParseException, Exception):
+            pass
+        phone = generate_phone(iso, format_output=False)
+
+    from data.phone_formats import generate_realistic_phone
+    realistic = generate_realistic_phone(iso)
+    return realistic if realistic else phone
 
 def _get_pgeocode_instance(iso_code: str):
     """Get or create a pgeocode instance for a country (with caching)."""
@@ -961,6 +1016,9 @@ def generate_postal_code_and_city(
     Uses pgeocode when possible; RNG-safe sampling.
     """
     _rng = _pick_rng(rng)
+    places = _LOCAL_PLACES.get(iso_code.upper())
+    if places:
+        return (generate_postal_code(iso_code, rng=_rng), _rng.choice(places["city"]))
     nomi = _get_pgeocode_instance(iso_code)
     if nomi:
         try:

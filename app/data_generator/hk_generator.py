@@ -14,6 +14,8 @@ import re
 from datetime import date
 from typing import Any, Dict, Optional
 
+from datetime import date as _date
+
 from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
@@ -101,13 +103,28 @@ def _digits(rng: random.Random, n: int) -> str:
 
 
 def _generate_hk_phone(rng: random.Random) -> str:
-    # HK: +852 + 8 digits
-    # Prefer mobile (85%)
-    if rng.random() < 0.85:
-        first_digit = rng.choice(HK_PHONE_PREFIX_MOBILE)
-    else:
-        first_digit = rng.choice(HK_PHONE_PREFIX_FIXED)
-    return f"+852{first_digit}{_digits(rng, 7)}"
+    # HK: +852 + 8 digits. Some 5/6/9 and 2/3 ranges are not allocated,
+    # so keep drawing until phonenumbers accepts the number.
+    try:
+        import phonenumbers
+    except Exception:
+        phonenumbers = None
+
+    for _ in range(24):
+        if rng.random() < 0.85:
+            first_digit = rng.choice(HK_PHONE_PREFIX_MOBILE)
+        else:
+            first_digit = rng.choice(HK_PHONE_PREFIX_FIXED)
+        candidate = f"+852{first_digit}{_digits(rng, 7)}"
+        if phonenumbers is None:
+            return candidate
+        try:
+            parsed = phonenumbers.parse(candidate, "HK")
+            if phonenumbers.is_valid_number(parsed):
+                return candidate
+        except Exception:
+            continue
+    return "+85251234567"
 
 
 def _generate_hk_name(rng: random.Random, tag: str) -> str:
@@ -238,6 +255,7 @@ def generate_hk_profile(*, seed: Optional[int] = None, tag: str = "SYNTHETIC") -
         raise ValueError("tag must be 3-32 chars, A-Z 0-9 _ - only.")
 
     rng = random.Random(seed)
+    today = get_deterministic_today(seed) if seed is not None else _date.today()
 
     region = rng.choice(list(HK_ADMIN.keys()))
     district = rng.choice(list(HK_ADMIN[region]["districts"].keys()))
