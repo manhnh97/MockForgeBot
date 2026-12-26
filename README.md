@@ -8,7 +8,7 @@ A Telegram bot for generating realistic fake user profiles, credit cards, IBANs,
 - **Credit Card Generation** (`/gen`): Generate valid credit card numbers with BIN patterns
 - **BIN Information Lookup** (`/bin`): Look up Bank Identification Number information
 - **IBAN Generation** (`/iban`): Generate valid IBANs for different countries
-- **70+ Country Support**: Dedicated generators for 70+ countries with country-specific formats
+- **249 Country Support**: A profile for every ISO country. Dedicated generators cover 70+ countries; the rest use country calling codes, published phone patterns, and local name and place lists
 - **Deterministic Generation**: Seed-based generation for reproducible results
 - **Schema-Valid Data**: All generated data follows country-specific validation rules
 - **REST API**: FastAPI-based REST API for programmatic access (bots, web apps, etc.)
@@ -169,7 +169,7 @@ See [API.md](API.md) for detailed API documentation.
 #### `/fake <COUNTRY_CODE>`
 Generate a fake user profile for the specified country.
 
-**Supported Countries:** US, GB, DE, FR, IT, ES, CA, AU, BR, CN, JP, KR, IN, VN, TH, SG, MY, PH, ID, NL, BE, CH, AT, PL, CZ, SE, NO, DK, FI, PT, GR, IE, NZ, ZA, MX, AR, CL, CO, PE, AE, SA, TR, IL, and 30+ more countries.
+**Supported Countries:** Any ISO 3166-1 alpha-2 code. Dedicated generators cover US, GB, DE, FR, IT, ES, CA, AU, BR, CN, JP, KR, IN, VN, TH, SG, MY, PH, ID, NL, BE, CH, AT, PL, CZ, SE, NO, DK, FI, PT, GR, IE, NZ, ZA, MX, AR, CL, CO, PE, AE, SA, TR, IL, and 40+ more. Every other code still returns a profile: a real calling-code phone number, a local name and city where one is listed, and `N/A` for phones or postcodes a country does not use.
 
 **Examples:**
 - `/fake US` - Generate US profile
@@ -233,7 +233,9 @@ MockForgeBot/
 │   ├── data/                 # Data files
 │   │   ├── phone_formats.py
 │   │   ├── postal_formats.py
-│   │   └── street_names.py
+│   │   ├── street_names.py
+│   │   ├── local_names.py    # Names for countries without a locale
+│   │   └── local_places.py   # Cities for countries without a locale
 │   ├── logs/                 # Log files (gitignored)
 │   └── utils/                # Utility modules
 ├── docker-compose.yml
@@ -310,6 +312,10 @@ To test the bot locally:
 - Do not use generated data for fraudulent purposes
 - Keep your `.env` file secure and never commit it to version control
 - Session files (`.session`) are gitignored for security
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

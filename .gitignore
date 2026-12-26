@@ -240,3 +240,9 @@ config.local.py
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Cloudflare worker (local prototype, not part of the Python app)
+workers/
+node_modules/
+.wrangler/
+*.tsbuildinfo
