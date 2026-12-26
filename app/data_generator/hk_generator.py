@@ -14,8 +14,6 @@ import re
 from datetime import date
 from typing import Any, Dict, Optional
 
-from datetime import date as _date
-
 from .base import get_country_name, _generate_dob, get_deterministic_today
 
 
@@ -255,7 +253,7 @@ def generate_hk_profile(*, seed: Optional[int] = None, tag: str = "SYNTHETIC") -
         raise ValueError("tag must be 3-32 chars, A-Z 0-9 _ - only.")
 
     rng = random.Random(seed)
-    today = get_deterministic_today(seed) if seed is not None else _date.today()
+    today = get_deterministic_today(seed) if seed is not None else date.today()
 
     region = rng.choice(list(HK_ADMIN.keys()))
     district = rng.choice(list(HK_ADMIN[region]["districts"].keys()))

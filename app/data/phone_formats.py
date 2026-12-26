@@ -59,19 +59,10 @@ def _example_template(iso: str):
 def _random_from_pattern(pattern: str, attempts: int = 80) -> Optional[str]:
     """Draw a national number that matches a phonenumbers regex, or None.
 
-    Uses rstr when it is installed. Otherwise walks a small subset of the
-    syntax these patterns actually use: digits, \\d, [], |, and groups.
+    Walks the subset of syntax these patterns use: digits, \\d, [], |, groups.
     """
     if not pattern:
         return None
-    try:
-        import rstr
-        for _ in range(6):
-            value = rstr.xeger(pattern)
-            if value and value.isdigit():
-                return value
-    except Exception:
-        pass
 
     import re
     compiled = None
@@ -158,7 +149,6 @@ def _random_from_pattern(pattern: str, attempts: int = 80) -> Optional[str]:
         return "".join(out), pos
 
     for _ in range(attempts):
-        top = random.choice(pattern.split("|")) if pattern.count("|") and not pattern.startswith("(") else pattern
         # Split only on top-level alternation.
         parts = []
         buf = []
