@@ -4,9 +4,12 @@ A Go service that generates fake identities, test card numbers, IBANs, and BIN l
 
 ## Run
 
-Go 1.23 or newer:
+`go.mod` requires Go 1.27.
+
+Copy the template before the bot or Compose, then fill `TELEGRAM_BOT_TOKEN` and `MONGODB_URI` in `.env`. `.env` is never committed.
 
 ```bash
+cp .env.example .env
 go run ./cmd/api
 ```
 
@@ -16,7 +19,7 @@ The API listens on `:8000`. Docker publishes that as host port `8080` (`API_PORT
 docker compose up --build
 ```
 
-Compose starts the API, the Telegram bot, and MongoDB. It does not start Python, Postgres, or Redis.
+Compose starts the API, the Telegram bot, and MongoDB. An empty `MONGODB_URI` serves the CSV only.
 
 ## Environment
 
