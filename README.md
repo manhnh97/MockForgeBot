@@ -70,3 +70,7 @@ Eighty-six countries use dedicated name and place tables. Every other ISO countr
 ```bash
 go test ./...
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Useful help is a dedicated country table for a country that still uses the generic filler, a failing test for a BIN or IBAN edge case, and a doc correction.
