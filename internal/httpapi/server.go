@@ -14,17 +14,23 @@ import (
 	"time"
 	"unicode"
 
+	"math/rand/v2"
+
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/manhnh97/MockForgeBot/internal/bin"
 	"github.com/manhnh97/MockForgeBot/internal/card"
+	"github.com/manhnh97/MockForgeBot/internal/country"
+	"github.com/manhnh97/MockForgeBot/internal/iban"
+	"github.com/manhnh97/MockForgeBot/internal/profile"
 )
 
 // Server is the HTTP API.
 type Server struct {
-	log   *slog.Logger
-	index *bin.Index
-	now   func() time.Time
+	log      *slog.Logger
+	index    *bin.Index
+	profiles *profile.Catalog
+	now      func() time.Time
 }
 
 // New builds a server. index may be empty but must not be nil.
@@ -35,7 +41,12 @@ func New(log *slog.Logger, index *bin.Index) *Server {
 	if index == nil {
 		index = &bin.Index{}
 	}
-	return &Server{log: log, index: index, now: time.Now}
+	catalog, err := profile.Load()
+	if err != nil {
+		log.Error("profile catalog", "err", err.Error())
+		catalog = &profile.Catalog{}
+	}
+	return &Server{log: log, index: index, profiles: catalog, now: time.Now}
 }
 
 // Handler returns the route table. Unimplemented routes are not registered.
@@ -48,6 +59,10 @@ func (s *Server) Handler() http.Handler {
 	r.Get("/api/v1/health", s.health)
 	r.Get("/api/v1/bin/{bin_code}", s.lookupBIN)
 	r.Post("/api/v1/gen", s.generate)
+	r.Post("/api/v1/iban", s.iban)
+	r.Get("/api/v1/country/{search_term}", s.country)
+	r.Get("/api/v1/menu", s.menu)
+	r.Post("/api/v1/fake", s.fake)
 	return r
 }
 
@@ -168,6 +183,132 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) {
 		resp["bins"] = nil
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+type ibanBody struct {
+	CountryCode string `json:"country_code"`
+	Count       *int   `json:"count"`
+}
+
+func (s *Server) iban(w http.ResponseWriter, r *http.Request) {
+	var body ibanBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid JSON body")
+		return
+	}
+	code := country.Normalize(body.CountryCode)
+	if len(code) != 2 {
+		writeError(w, http.StatusBadRequest, "country_code must be an ISO 3166-1 alpha-2 code")
+		return
+	}
+	count := 1
+	if body.Count != nil {
+		count = *body.Count
+	}
+	if count < 1 || count > 100 {
+		writeError(w, http.StatusBadRequest, "count must be between 1 and 100")
+		return
+	}
+	rng := rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
+	values := make([]string, 0, count)
+	for range count {
+		number, err := iban.Generate(rng, code)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "IBAN is not available for "+code)
+			return
+		}
+		values = append(values, number)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":      true,
+		"country_code": code,
+		"ibans":        values,
+		"total":        len(values),
+	})
+}
+
+func (s *Server) country(w http.ResponseWriter, r *http.Request) {
+	term := chi.URLParam(r, "search_term")
+	hits, ok := country.Search(term)
+	if !ok {
+		writeError(w, http.StatusNotFound, "Country not found")
+		return
+	}
+	list := make([]map[string]string, 0, len(hits))
+	for _, hit := range hits {
+		list = append(list, map[string]string{
+			"iso_code": hit.ISO,
+			"name":     hit.Name,
+			"flag":     hit.Flag,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":   true,
+		"query":     term,
+		"countries": list,
+		"total":     len(list),
+	})
+}
+
+func (s *Server) menu(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"endpoints": map[string]any{
+			"health":  map[string]string{"method": "GET", "path": "/api/v1/health", "description": "API health check and system status"},
+			"fake":    map[string]string{"method": "POST", "path": "/api/v1/fake", "description": "Generate fake user profile"},
+			"gen":     map[string]string{"method": "POST", "path": "/api/v1/gen", "description": "Generate test card numbers"},
+			"bin":     map[string]string{"method": "GET", "path": "/api/v1/bin/{bin_code}", "description": "Look up a BIN prefix"},
+			"iban":    map[string]string{"method": "POST", "path": "/api/v1/iban", "description": "Generate test IBANs"},
+			"country": map[string]string{"method": "GET", "path": "/api/v1/country/{search_term}", "description": "Search countries by code or name"},
+			"menu":    map[string]string{"method": "GET", "path": "/api/v1/menu", "description": "List available endpoints"},
+		},
+	})
+}
+
+type fakeBody struct {
+	CountryCode string `json:"country_code"`
+	Seed        *int64 `json:"seed"`
+}
+
+func (s *Server) fake(w http.ResponseWriter, r *http.Request) {
+	var body fakeBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid JSON body")
+		return
+	}
+	code := body.CountryCode
+	if strings.EqualFold(strings.TrimSpace(code), "random") || strings.TrimSpace(code) == "" {
+		all := country.All()
+		if len(all) == 0 {
+			writeError(w, http.StatusBadRequest, "country_code is required")
+			return
+		}
+		code = all[rand.IntN(len(all))]
+	}
+	code = country.Normalize(code)
+	if !country.ValidISO(code) {
+		writeError(w, http.StatusBadRequest, "country_code must be an ISO 3166-1 alpha-2 code or random")
+		return
+	}
+	var rng *rand.Rand
+	if body.Seed != nil {
+		rng = rand.New(rand.NewPCG(uint64(*body.Seed), uint64(*body.Seed)))
+	} else {
+		rng = rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
+	}
+	if s.profiles == nil {
+		writeError(w, http.StatusInternalServerError, "profile catalog unavailable")
+		return
+	}
+	generated, err := s.profiles.Generate(code, rng, s.now())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"profile": generated,
+	})
 }
 
 func (s *Server) recover(next http.Handler) http.Handler {

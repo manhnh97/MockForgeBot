@@ -197,8 +197,8 @@ func TestGenTenValidAndBounds(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/fake", nil))
-	if rec.Code != http.StatusNotFound {
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/bin/457173", nil))
+	if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("unimplemented route status %d", rec.Code)
 	}
 }

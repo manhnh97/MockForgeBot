@@ -1,0 +1,6 @@
+.git
+.agent_tmp
+*.md
+app/data_generator
+app/logs
+.env

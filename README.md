@@ -1,334 +1,69 @@
 # MockForgeBot
 
-A Telegram bot for generating realistic fake user profiles, credit cards, IBANs, and BIN information using AI-powered data generation.
+A Go service that generates fake identities, test card numbers, IBANs, and BIN lookups for fit-testing other projects. Nothing it returns is a real customer or a payable instrument.
 
-## Features
+## Run
 
-- **User Profile Generation** (`/fake`): Generate realistic fake user profiles with names, addresses, phone numbers, emails, and more
-- **Credit Card Generation** (`/gen`): Generate valid credit card numbers with BIN patterns
-- **BIN Information Lookup** (`/bin`): Look up Bank Identification Number information
-- **IBAN Generation** (`/iban`): Generate valid IBANs for different countries
-- **249 Country Support**: A profile for every ISO country. Dedicated generators cover 70+ countries; the rest use country calling codes, published phone patterns, and local name and place lists
-- **Deterministic Generation**: Seed-based generation for reproducible results
-- **Schema-Valid Data**: All generated data follows country-specific validation rules
-- **REST API**: FastAPI-based REST API for programmatic access (bots, web apps, etc.)
-- **Telegram Bot**: Original Telegram bot interface (optional)
+Go 1.23 or newer:
 
-## Requirements
-
-- Python 3.11+
-- For Telegram Bot: Telegram Bot Token, API ID and Hash (optional)
-- For API Mode: No additional requirements (can run standalone)
-
-## Installation
-
-### Using Docker (Recommended)
-
-1. Clone the repository:
 ```bash
-git clone <repository-url>
-cd MockForgeBot
+go run ./cmd/api
 ```
 
-2. Create a `.env` file in the root directory:
-```env
-# Required: Telegram Bot Configuration
-TELEGRAM_API_ID=your_api_id
-TELEGRAM_API_HASH=your_api_hash
-TELEGRAM_BOT_TOKEN=your_bot_token
+The API listens on `:8000`. Docker publishes that as host port `8080` (`API_PORT`). Callers use `http://192.100.60.104:8080`.
 
-# Optional: AI/Ollama Configuration
-AI_BASE_URL=http://192.100.50.101:11434
-AI_MODEL=qwen2.5:7b
-AI_TIMEOUT=90
-
-# Optional: Admin Configuration
-ADMIN_IDS=123456789,987654321
-
-# Optional: Bot Configuration
-DEFAULT_BOT_USERNAME=@ccmkay_bot
-BOT_SESSION_NAME=mock_forge_bot
-
-# Optional: Logging Configuration
-LOG_LEVEL=DEBUG
-LOG_DIR=logs
-```
-
-3. Build and run with Docker Compose:
-
-**Option A: Run both API and Telegram Bot (default)**
 ```bash
-docker-compose up -d
+docker compose up --build
 ```
 
-**Option B: Run API only**
+Compose starts the API, the Telegram bot, and MongoDB. It does not start Python, Postgres, or Redis.
+
+## Environment
+
+| Name | Meaning |
+|---|---|
+| `ADDR` | Listen address. Default `:8000`. |
+| `BIN_CSV_PATH` | BIN CSV. Default `app/bin-list-data.csv`. |
+| `LOG_LEVEL` | `DEBUG`, `INFO`, `WARN`, or `ERROR`. |
+| `MONGODB_URI` | Optional. When set and reachable, the `bins` collection replaces CSV rows for those prefixes once, before listen. When unset or down, the process logs one line without the URI and serves the CSV. |
+| `MONGODB_DATABASE` | Default `mockforge`. |
+| `MONGODB_BIN_COLLECTION` | Default `bins`. |
+| `TELEGRAM_BOT_TOKEN` | Required for `cmd/bot` only. Bot API, not MTProto. |
+| `ADMIN_IDS` | Comma-separated Telegram user ids that receive command metadata. |
+
+A bins document is `{bin, type, network, bank, country, country_code}`. `bin_prefix` is accepted as an alias of `bin`. A local `.env` is loaded when present and is not committed. Variables already set in the process win.
+
+## HTTP routes
+
+| Method and path | What it does |
+|---|---|
+| `GET /` | Service name, version, and the endpoint index. |
+| `GET /api/v1/health` | `200`. Process is up. `checks.bin_index_size` is the number of loaded prefixes. |
+| `GET /api/v1/bin/{bin_code}` | `400` unless the code is 6 digits, `404` when the prefix is absent, otherwise `200` with `bin`, `type`, `network`, `bank`, `country`, `country_code`, `flag_emoji`, `updated_at`. |
+| `POST /api/v1/gen` | `bin`, `bins`, or a `BIN|MM|YYYY|CVV` pattern. Quantity default 10, min 1, max 1000. PAN is 16 digits and the Luhn digit overwrites position 16. |
+| `POST /api/v1/fake` | `country_code` (ISO alpha-2 or `random`) and optional `seed`. Returns the ten profile fields. |
+| `POST /api/v1/iban` | `country_code` and optional `count` (1-100). `400` when the country has no IBAN. |
+| `GET /api/v1/country/{search_term}` | Exact alpha-2, otherwise a name substring, at most 20 hits. `404` when nothing matches. |
+| `GET /api/v1/menu` | The endpoint list. |
+
+Eighty-six countries use dedicated name and place tables. Every other ISO country, including SB, uses the generic filler. Output is not seeded to match the old Python process.
+
+## Telegram bot
+
+`cmd/bot` is a second process. It uses the Bot API only. `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` are read for compatibility and are not used.
+
+| Command | What it does |
+|---|---|
+| `/menu` | Command list. |
+| `/bin 412236` | BIN lookup. |
+| `/gen 415231 10` | Test cards. A file is returned above 100. |
+| `/iban DE,NL 2` | Test IBANs. |
+| `/fake US` | Fake profile. |
+| `/country US` | Country search. |
+| `/me` | Caller id. |
+
+## Test
+
 ```bash
-docker-compose -f docker-compose.api-only.yml up -d
+go test ./...
 ```
-
-**Option C: Run Telegram Bot only**
-```bash
-docker-compose -f docker-compose.bot-only.yml up -d
-```
-
-**Access the API:**
-- API: http://localhost:8000
-- API Docs: http://localhost:8000/docs
-
-### Manual Installation
-
-1. Install dependencies:
-```bash
-pip install -r requirements.txt
-```
-
-2. (Optional) Set environment variables for Telegram Bot (or create `.env` file):
-```bash
-export TELEGRAM_API_ID=your_api_id
-export TELEGRAM_API_HASH=your_api_hash
-export TELEGRAM_BOT_TOKEN=your_bot_token
-export ADMIN_IDS=123456789
-```
-
-3. Run the API server:
-```bash
-# Using the standalone script
-python run_api.py
-
-# Or using uvicorn directly
-uvicorn app.api:app --host 0.0.0.0 --port 8000
-```
-
-4. (Optional) Run the Telegram bot:
-```bash
-cd app
-python bot.py
-```
-
-## API Mode
-
-The application can run as a REST API server, allowing bots and other clients to connect via HTTP.
-
-### Quick Start (API Mode)
-
-1. Install dependencies:
-```bash
-pip install -r requirements.txt
-```
-
-2. Run the API server:
-```bash
-python run_api.py
-```
-
-3. Access the API:
-- API: http://localhost:8000
-- Interactive Docs (Swagger): http://localhost:8000/docs
-- Alternative Docs (ReDoc): http://localhost:8000/redoc
-
-### API Endpoints
-
-- `POST /api/v1/fake` - Generate fake user profile
-- `POST /api/v1/gen` - Generate credit card numbers
-- `GET /api/v1/bin/{bin_code}` - Look up BIN information
-- `POST /api/v1/iban` - Generate IBANs
-- `GET /api/v1/country/{search_term}` - Look up country information
-- `GET /api/v1/menu` - List all available endpoints
-
-See [API.md](API.md) for detailed API documentation.
-
-## Configuration
-
-### Environment Variables
-
-#### Required
-- `TELEGRAM_API_ID`: Your Telegram API ID
-- `TELEGRAM_API_HASH`: Your Telegram API Hash
-- `TELEGRAM_BOT_TOKEN`: Your Telegram bot token
-
-#### Optional - AI/Ollama Configuration
-- `AI_BASE_URL`: Ollama server URL (default: `http://192.100.50.101:11434`)
-- `AI_MODEL`: Model name to use (default: `qwen2.5:7b`)
-- `AI_TIMEOUT`: Request timeout in seconds (default: `90`)
-
-#### Optional - Bot Configuration
-- `DEFAULT_BOT_USERNAME`: Default bot username fallback (default: `@ccmkay_bot`)
-- `BOT_SESSION_NAME`: Pyrogram session name (default: `mock_forge_bot`)
-
-#### Optional - Admin Configuration
-- `ADMIN_IDS`: Comma-separated list of admin user IDs (e.g., `123456789,987654321`)
-
-#### Optional - Logging Configuration
-- `LOG_LEVEL`: Logging level (default: `DEBUG`)
-- `LOG_DIR`: Directory for log files (default: `logs`)
-
-## Usage
-
-### Commands
-
-#### `/fake <COUNTRY_CODE>`
-Generate a fake user profile for the specified country.
-
-**Supported Countries:** Any ISO 3166-1 alpha-2 code. Dedicated generators cover US, GB, DE, FR, IT, ES, CA, AU, BR, CN, JP, KR, IN, VN, TH, SG, MY, PH, ID, NL, BE, CH, AT, PL, CZ, SE, NO, DK, FI, PT, GR, IE, NZ, ZA, MX, AR, CL, CO, PE, AE, SA, TR, IL, and 40+ more. Every other code still returns a profile: a real calling-code phone number, a local name and city where one is listed, and `N/A` for phones or postcodes a country does not use.
-
-**Examples:**
-- `/fake US` - Generate US profile
-- `/fake VN` - Generate Vietnam profile
-- `/fake DE` - Generate Germany profile
-- `/fake GB` - Generate UK profile
-
-#### `/gen <BIN> [quantity]`
-Generate credit card numbers with the specified BIN.
-
-**Examples:**
-- `/gen 415231` - Generate 10 cards (default)
-- `/gen 415231 20` - Generate 20 cards
-- `/gen 412236xxxx|xx|2025|xxx 15` - Full format with quantity
-
-#### `/bin <6-digit>`
-Look up BIN information.
-
-**Example:**
-- `/bin 412236`
-
-#### `/iban <COUNTRY_CODE>`
-Generate an IBAN for the specified country.
-
-**Example:**
-- `/iban DE` - Generate German IBAN
-- `/iban NL` - Generate Netherlands IBAN
-- `/iban GB` - Generate UK IBAN
-
-#### `/me`
-Show your Telegram profile information.
-
-#### `/menu`
-Display all available commands.
-
-## Architecture
-
-### Project Structure
-
-```
-MockForgeBot/
-├── app/
-│   ├── __init__.py
-│   ├── bot.py                 # Main bot handler
-│   ├── ai_client.py          # Ollama API client
-│   ├── config.py             # Configuration management
-│   ├── formatter.py          # Output formatting
-│   ├── iban_service.py       # IBAN generation service
-│   ├── identity_tracker.py   # Identity uniqueness tracking
-│   ├── logger_config.py      # Logging configuration
-│   ├── system_prompts.py      # AI system prompts
-│   ├── user_prompts.py       # AI user prompts
-│   ├── data_generator/       # Country-specific data generators
-│   │   ├── __init__.py
-│   │   ├── base.py           # Base generator utilities
-│   │   ├── us_generator.py   # US data generator
-│   │   ├── gb_generator.py   # UK data generator
-│   │   ├── de_generator.py   # Germany data generator
-│   │   ├── ...               # 70+ country generators
-│   │   └── [country]_generator.py
-│   ├── data/                 # Data files
-│   │   ├── phone_formats.py
-│   │   ├── postal_formats.py
-│   │   ├── street_names.py
-│   │   ├── local_names.py    # Names for countries without a locale
-│   │   └── local_places.py   # Cities for countries without a locale
-│   ├── logs/                 # Log files (gitignored)
-│   └── utils/                # Utility modules
-├── docker-compose.yml
-├── Dockerfile
-├── requirements.txt
-├── .gitignore
-└── README.md
-```
-
-### Key Components
-
-- **bot.py**: Main Telegram bot handler with command processors
-- **ai_client.py**: Handles communication with Ollama API
-- **data_generator/**: Country-specific data generation modules
-  - **base.py**: Base utilities and shared functions (BIN lookup, card generation)
-  - **Country generators**: 70+ country-specific generators (us_generator.py, gb_generator.py, etc.)
-  - Each generator provides deterministic, schema-valid data for its country
-- **iban_service.py**: IBAN generation and validation service
-- **formatter.py**: Output formatting for Telegram messages
-- **identity_tracker.py**: Tracks generated identities to ensure uniqueness
-- **system_prompts.py**: System-level prompts for AI behavior control
-- **user_prompts.py**: User-level prompts for specific data generation tasks
-
-## Development
-
-### Data Generator Module
-
-The `app/data_generator/` module contains country-specific generators:
-
-- **Base Module** (`base.py`): Provides shared utilities including:
-  - BIN database and lookup functions
-  - Credit card number generation (Luhn algorithm)
-  - Country name mapping
-  - Common validation utilities
-
-- **Country Generators**: Each country has its own generator file (e.g., `us_generator.py`, `gb_generator.py`):
-  - Deterministic generation (seed-based for reproducibility)
-  - Country-specific validation rules
-  - Schema-valid data (addresses, phone numbers, postal codes)
-  - Administrative hierarchy consistency (state → city → postal code)
-
-- **Generator Functions**: Each generator exports:
-  - `generate_[country]_profile(seed=None)`: Generate a complete profile
-  - `validate_[country]_profile(profile)`: Validate generated profile
-  - Country-specific constants (postal code ranges, area codes, etc.)
-
-### Code Quality
-
-The project follows Python best practices:
-- Type hints where applicable
-- Comprehensive error handling
-- Structured logging
-- Modular architecture
-- Clear separation of concerns
-- Country-isolated generators (no cross-country data mixing)
-
-### Logging
-
-Logs are written to `app/logs/bot_YYYYMMDD.log` with DEBUG level. Console output shows WARNING and above.
-
-### Testing
-
-To test the bot locally:
-1. Ensure Ollama is running with the specified model
-2. Set up environment variables
-3. Run `python app/bot.py`
-4. Test commands via Telegram
-
-## Security Notes
-
-- This bot generates **synthetic data only** for testing and development purposes
-- Generated credit card numbers are not valid for real transactions
-- Generated profiles use clearly synthetic patterns (tagged names, synthetic addresses)
-- Do not use generated data for fraudulent purposes
-- Keep your `.env` file secure and never commit it to version control
-- Session files (`.session`) are gitignored for security
-
-## Changelog
-
-See [CHANGELOG.md](CHANGELOG.md).
-
-## License
-
-See LICENSE file for details.
-
-## Contributing
-
-Contributions are welcome! Please ensure:
-- Code follows existing style and conventions
-- Type hints are added for new functions
-- Error handling is comprehensive
-- Documentation is updated
-
-## Support
-
-For issues or questions, please open an issue on the repository.

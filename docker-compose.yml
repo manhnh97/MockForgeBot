@@ -3,86 +3,47 @@ services:
     build: .
     container_name: mock_forge_api
     restart: unless-stopped
-    command: uvicorn app.api:app --host 0.0.0.0 --port 8000 --log-level warning
+    command: ["/app/api"]
     ports:
       - "${API_PORT:-8080}:8000"
     environment:
-      - PYTHONPATH=/app
+      - ADDR=:8000
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
-      - LOG_DIR=${LOG_DIR:-logs}
-      - DATABASE_URL=${DATABASE_URL:-postgresql://mockforge:p6boZnEKdAprNbrshwGx@db:5432/mockforge}
-      - VALIDATE_DATASETS_ON_IMPORT=${VALIDATE_DATASETS_ON_IMPORT:-0}
-    volumes:
-      - ./app:/app/app
-      - ./app/logs:/app/app/logs
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "20m"
-        max-file: "10"
+      - BIN_CSV_PATH=/app/app/bin-list-data.csv
+      - MONGODB_URI=${MONGODB_URI:-mongodb://mongo:27017}
+      - MONGODB_DATABASE=${MONGODB_DATABASE:-mockforge}
+      - MONGODB_BIN_COLLECTION=${MONGODB_BIN_COLLECTION:-bins}
     depends_on:
-      - db
-      - redis
+      - mongo
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/api/v1/health"]
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 40s
+      start_period: 20s
 
   bot:
     build: .
     container_name: mock_forge_bot
     restart: unless-stopped
-    command: python bot.py
+    command: ["/app/bot"]
     environment:
-      - TELEGRAM_API_ID=${TELEGRAM_API_ID}
-      - TELEGRAM_API_HASH=${TELEGRAM_API_HASH}
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
       - ADMIN_IDS=${ADMIN_IDS:-}
-      - DEFAULT_BOT_USERNAME=${DEFAULT_BOT_USERNAME:-@ccmkay_bot}
-      - BOT_SESSION_NAME=${BOT_SESSION_NAME:-mock_forge_bot}
-      - LOG_LEVEL=${LOG_LEVEL:-DEBUG}
-      - LOG_DIR=${LOG_DIR:-logs}
-      - DATABASE_URL=${DATABASE_URL:-postgresql://mockforge:p6boZnEKdAprNbrshwGx@db:5432/mockforge}
-      - VALIDATE_DATASETS_ON_IMPORT=${VALIDATE_DATASETS_ON_IMPORT:-0}
-    volumes:
-      - ./app:/app/app
-      - ./app/logs:/app/app/logs
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "20m"
-        max-file: "10"
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - BIN_CSV_PATH=/app/app/bin-list-data.csv
+      - MONGODB_URI=${MONGODB_URI:-mongodb://mongo:27017}
+      - MONGODB_DATABASE=${MONGODB_DATABASE:-mockforge}
+      - MONGODB_BIN_COLLECTION=${MONGODB_BIN_COLLECTION:-bins}
     depends_on:
-      - api
-      - db
-      - redis
+      - mongo
 
-  db:
-    image: postgres:15
-    container_name: mock_forge_db
+  mongo:
+    image: mongo:7
+    container_name: mock_forge_mongo
     restart: unless-stopped
-    environment:
-      - POSTGRES_DB=${POSTGRES_DB:-mockforge}
-      - POSTGRES_USER=${POSTGRES_USER:-mockforge}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-p6boZnEKdAprNbrshwGx}
     volumes:
-      - pgdata:/var/lib/postgresql/data
-    ports:
-      - "5432:5432"
-
-  redis:
-    image: redis:7-alpine
-    container_name: mock_forge_redis
-    restart: unless-stopped
-    ports:
-      - "6379:6379"
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
-    volumes:
-      - redisdata:/data
+      - mongodata:/data/db
 
 volumes:
-  pgdata:
-  redisdata:
-
+  mongodata:

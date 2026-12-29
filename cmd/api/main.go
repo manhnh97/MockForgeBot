@@ -1,7 +1,6 @@
-// Command api serves the first slice of the MockForgeBot HTTP API.
+// Command api serves the MockForgeBot HTTP API.
 //
-// It does not replace the Python service. Profiles, IBANs, country search,
-// and the Telegram bot are not registered.
+// Card numbers and IBANs are format-valid test fixtures, not payment instruments.
 package main
 
 import (
