@@ -40,14 +40,14 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("bin csv loaded", "prefixes", index.Len())
 
-	if cfg.DatabaseURL != "" {
+	if cfg.MongoURI != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		err := index.ApplyDB(ctx, cfg.DatabaseURL)
+		err := index.ApplyMongo(ctx, cfg.MongoURI, cfg.MongoDatabase, cfg.MongoBins)
 		cancel()
 		if err != nil {
-			log.Warn("postgres unavailable, continuing with csv")
+			log.Warn("mongodb unavailable, continuing with csv")
 		} else {
-			log.Info("bin index includes postgres overrides", "prefixes", index.Len())
+			log.Info("bin index includes mongodb overrides", "prefixes", index.Len())
 		}
 	}
 

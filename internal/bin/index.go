@@ -1,8 +1,24 @@
 // Package bin holds the in-memory BIN prefix index.
 //
-// Rows come from the existing CSV and, when Postgres is reachable, from
-// bin_info. A database row replaces the CSV row for the same prefix.
-// Issuer phone numbers and URLs are not stored: the API does not serve them.
+// Rows come from the existing CSV and, when MongoDB is reachable, from the
+// bins collection. A document replaces the CSV row for the same prefix.
+// Lookup after startup is the map only. Issuer phone numbers and URLs are
+// not stored: the API does not serve them.
+//
+// Document shape in the bins collection (extra fields are ignored):
+//
+//	{
+//	  "bin": "457173",
+//	  "type": "DEBIT",
+//	  "network": "VISA",
+//	  "bank": "VESTJYSK BANK A/S",
+//	  "country": "Denmark",
+//	  "country_code": "DK"
+//	}
+//
+// "bin_prefix" is accepted as an alias of "bin". updated_at, when present
+// and a BSON datetime, is returned as updated_at. Phone and URL fields are
+// never decoded.
 package bin
 
 import (
@@ -16,8 +32,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // Info is the subset of a BIN row the HTTP API returns.
@@ -128,66 +145,90 @@ func digits6(raw string) string {
 	return b.String()
 }
 
-// ApplyDB loads bin_info and lets each row override the CSV prefix.
-// A missing table is not an error: the CSV index is left unchanged.
-// The DSN is never logged by this function.
-func (idx *Index) ApplyDB(ctx context.Context, dsn string) error {
+// document is one bins-collection override. Issuer phone and URL are not fields.
+type document struct {
+	Bin         string     `bson:"bin"`
+	BinPrefix   string     `bson:"bin_prefix"`
+	Type        string     `bson:"type"`
+	Network     string     `bson:"network"`
+	Bank        string     `bson:"bank"`
+	Country     string     `bson:"country"`
+	CountryCode string     `bson:"country_code"`
+	UpdatedAt   *time.Time `bson:"updated_at"`
+}
+
+// ApplyDocuments replaces CSV rows with the given override documents.
+// A document whose prefix is not six digits is skipped. This is the path
+// tests use, and the path ApplyMongo uses after it has read the collection.
+func (idx *Index) ApplyDocuments(docs []document) error {
 	if idx == nil {
 		return fmt.Errorf("nil bin index")
 	}
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		return fmt.Errorf("connect postgres: %w", scrub(err))
+	if idx.byPrefix == nil {
+		idx.byPrefix = map[string]Info{}
 	}
-	defer conn.Close(ctx)
-
-	rows, err := conn.Query(ctx, `
-		SELECT bin_prefix, type, network, bank, country, country_code, updated_at
-		FROM bin_info`)
-	if err != nil {
-		if isUndefinedTable(err) {
-			return nil
+	for _, doc := range docs {
+		prefix := digits6(doc.Bin)
+		if prefix == "" {
+			prefix = digits6(doc.BinPrefix)
 		}
-		return fmt.Errorf("query bin_info: %w", scrub(err))
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var prefix, typ, network, bank, country, code string
-		var updated *time.Time
-		if err := rows.Scan(&prefix, &typ, &network, &bank, &country, &code, &updated); err != nil {
-			return fmt.Errorf("scan bin_info: %w", err)
-		}
-		prefix = digits6(prefix)
 		if prefix == "" {
 			continue
 		}
 		idx.byPrefix[prefix] = Info{
-			Type:        typ,
-			Network:     network,
-			Bank:        bank,
-			Country:     country,
-			CountryCode: strings.ToUpper(strings.TrimSpace(code)),
-			UpdatedAt:   updated,
+			Type:        doc.Type,
+			Network:     doc.Network,
+			Bank:        doc.Bank,
+			Country:     doc.Country,
+			CountryCode: strings.ToUpper(strings.TrimSpace(doc.CountryCode)),
+			UpdatedAt:   doc.UpdatedAt,
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read bin_info: %w", scrub(err))
 	}
 	return nil
 }
 
-func isUndefinedTable(err error) bool {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
-		return true
+// ApplyMongo connects, reads the bins collection once, and applies those
+// documents onto the CSV index. The URI is not included in returned errors.
+// An empty collection is success. Callers must not invoke this per request.
+func (idx *Index) ApplyMongo(ctx context.Context, uri, database, collection string) error {
+	if idx == nil {
+		return fmt.Errorf("nil bin index")
 	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "42p01") || strings.Contains(msg, "does not exist")
+	if strings.TrimSpace(uri) == "" {
+		return fmt.Errorf("mongodb uri is empty")
+	}
+	if database == "" {
+		database = "mockforge"
+	}
+	if collection == "" {
+		collection = "bins"
+	}
+	opts := options.Client().ApplyURI(uri).SetServerSelectionTimeout(2 * time.Second)
+	client, err := mongo.Connect(opts)
+	if err != nil {
+		return fmt.Errorf("connect mongodb: %w", scrub(err))
+	}
+	defer func() {
+		dctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = client.Disconnect(dctx)
+	}()
+	if err := client.Ping(ctx, nil); err != nil {
+		return fmt.Errorf("ping mongodb: %w", scrub(err))
+	}
+	cursor, err := client.Database(database).Collection(collection).Find(ctx, bson.D{})
+	if err != nil {
+		return fmt.Errorf("find bins: %w", scrub(err))
+	}
+	defer cursor.Close(ctx)
+	var docs []document
+	if err := cursor.All(ctx, &docs); err != nil {
+		return fmt.Errorf("decode bins: %w", scrub(err))
+	}
+	return idx.ApplyDocuments(docs)
 }
 
-// scrub drops anything that looks like a URL userinfo, so a wrapped
-// driver error cannot carry a password into a log line.
+// scrub drops URL userinfo so a driver error cannot carry a password.
 func scrub(err error) error {
 	if err == nil {
 		return nil

@@ -1,6 +1,6 @@
 # MockForgeBot Go API (first slice)
 
-This is the start of the Go rewrite. It does **not** replace the Python API. `docker-compose.yml` still runs the Python service. Do not point production callers at this process until a later slice says so.
+This is the start of the Go rewrite. It does **not** replace the Python API. `docker-compose.yml` is still the Python service with Postgres. It is not switched to Go or to MongoDB. Do not point production callers at this process until a later slice says so.
 
 Card numbers from `POST /api/v1/gen` are format-valid test fixtures (Luhn, 16 digits). They are not for live payments.
 
@@ -21,7 +21,11 @@ Optional environment:
 | `ADDR` | Listen address. Default `:8000`. |
 | `BIN_CSV_PATH` | BIN CSV. Default `app/bin-list-data.csv`. |
 | `LOG_LEVEL` | `DEBUG`, `INFO`, `WARN`, or `ERROR`. |
-| `DATABASE_URL` | If set and Postgres is reachable, rows in `bin_info` override the CSV for that prefix. If unset or unreachable, the process logs once and keeps the CSV. The URL is never logged. |
+| `MONGODB_URI` | If set and MongoDB is reachable, documents in the bins collection override the CSV for that prefix at startup. If unset or unreachable, the process logs one line without the URI and keeps the CSV. Lookups stay on the in-memory map. |
+| `MONGODB_DATABASE` | Database name. Default `mockforge`. |
+| `MONGODB_BIN_COLLECTION` | Collection name. Default `bins`. |
+
+A bins document is `{bin, type, network, bank, country, country_code}`. `bin_prefix` is accepted as an alias of `bin`. Issuer phone and URL are not stored.
 
 A local `.env` is loaded when present and is not committed. Variables already set in the process win.
 
@@ -45,7 +49,7 @@ cmd/api                 HTTP server
 internal/config         env and godotenv
 internal/httpapi        chi routes
 internal/card           Luhn and the pattern language
-internal/bin            CSV index and optional Postgres override
+internal/bin            CSV index and optional MongoDB override
 ```
 
 ```bash

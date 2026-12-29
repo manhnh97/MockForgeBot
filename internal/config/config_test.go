@@ -7,20 +7,22 @@ import (
 
 func TestStringOmitsSecrets(t *testing.T) {
 	cfg := Config{
-		Addr:        ":8000",
-		DatabaseURL: "postgres://user:secret-token@db:5432/mock",
-		LogLevel:    "INFO",
-		CSVPath:     "app/bin-list-data.csv",
+		Addr:          ":8000",
+		MongoURI:      "mongodb://user:secret-token@db:27017/mockforge",
+		MongoDatabase: "mockforge",
+		MongoBins:     "bins",
+		LogLevel:      "INFO",
+		CSVPath:       "app/bin-list-data.csv",
 	}
 	got := cfg.String()
-	if strings.Contains(got, "secret-token") || strings.Contains(got, "postgres://") {
-		t.Fatalf("String leaked the DSN: %s", got)
+	if strings.Contains(got, "secret-token") || strings.Contains(got, "mongodb://") {
+		t.Fatalf("String leaked the URI: %s", got)
 	}
-	if !strings.Contains(got, "database_configured=true") {
+	if !strings.Contains(got, "mongodb_configured=true") || !strings.Contains(got, "database=mockforge") {
 		t.Fatalf("String = %s", got)
 	}
 	empty := Config{Addr: ":8000", LogLevel: "INFO", CSVPath: "app/bin-list-data.csv"}
-	if !strings.Contains(empty.String(), "database_configured=false") {
+	if !strings.Contains(empty.String(), "mongodb_configured=false") {
 		t.Fatal(empty.String())
 	}
 }

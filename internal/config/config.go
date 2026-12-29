@@ -1,6 +1,6 @@
 // Package config loads process settings from the environment.
 //
-// String() never includes a DSN or a token. Callers must not log the
+// String() never includes a URI or a token. Callers must not log the
 // Config value itself.
 package config
 
@@ -14,15 +14,17 @@ import (
 
 // Config is the slice of settings this process reads.
 type Config struct {
-	Addr        string `env:"ADDR" envDefault:":8000"`
-	DatabaseURL string `env:"DATABASE_URL"`
-	LogLevel    string `env:"LOG_LEVEL" envDefault:"INFO"`
-	CSVPath     string `env:"BIN_CSV_PATH" envDefault:"app/bin-list-data.csv"`
+	Addr          string `env:"ADDR" envDefault:":8000"`
+	MongoURI      string `env:"MONGODB_URI"`
+	MongoDatabase string `env:"MONGODB_DATABASE" envDefault:"mockforge"`
+	MongoBins     string `env:"MONGODB_BIN_COLLECTION" envDefault:"bins"`
+	LogLevel      string `env:"LOG_LEVEL" envDefault:"INFO"`
+	CSVPath       string `env:"BIN_CSV_PATH" envDefault:"app/bin-list-data.csv"`
 }
 
 // Load reads an optional .env file, then the process environment.
 // A missing .env file is ignored. Values already set in the process win,
-// so a shell DATABASE_URL is not replaced by the file.
+// so a shell MONGODB_URI is not replaced by the file.
 func Load() (Config, error) {
 	// Load does not override variables already set in the process.
 	_ = godotenv.Load()
@@ -34,6 +36,12 @@ func Load() (Config, error) {
 	cfg.LogLevel = strings.ToUpper(strings.TrimSpace(cfg.LogLevel))
 	if cfg.LogLevel == "" {
 		cfg.LogLevel = "INFO"
+	}
+	if strings.TrimSpace(cfg.MongoDatabase) == "" {
+		cfg.MongoDatabase = "mockforge"
+	}
+	if strings.TrimSpace(cfg.MongoBins) == "" {
+		cfg.MongoBins = "bins"
 	}
 	return cfg, nil
 }
@@ -49,8 +57,9 @@ func normalizeAddr(addr string) string {
 	return addr
 }
 
-// String is safe to log. It reports whether a database URL is set,
-// never the URL.
+// String is safe to log. It reports whether a MongoDB URI is set,
+// never the URI.
 func (c Config) String() string {
-	return fmt.Sprintf("addr=%s log_level=%s csv=%s database_configured=%t", c.Addr, c.LogLevel, c.CSVPath, c.DatabaseURL != "")
+	return fmt.Sprintf("addr=%s log_level=%s csv=%s mongodb_configured=%t database=%s collection=%s",
+		c.Addr, c.LogLevel, c.CSVPath, c.MongoURI != "", c.MongoDatabase, c.MongoBins)
 }
